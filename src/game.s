@@ -14,6 +14,7 @@
 	.extern hud_dirty
 	.extern VoiceTable
 	.extern SinTab
+	.extern FaceMapTable
 
 	.text
 
@@ -33,14 +34,18 @@ Game_Init::
 	clr.w	spacewarp_cd
 	clr.w	spacewarp_unlocked
 	clr.w	mute_state
-	clr.w	preview_3d
+	move.w	#1,spacewarp_en		; 3D Spacewarp enabled by default (toggle with [9]!)
 	clr.w	plane_tilt
 	clr.w	orbit_phase
 	clr.w	bank_x
 	clr.w	bank_y
+	clr.w	face_amt
+	clr.w	face_hold
+	clr.w	mouth_smooth
 	clr.l	star_z
 	clr.l	GPU_3D+G3D_ACTIVE
 	clr.l	GPU_3D+G3D_TILT
+	clr.l	GPU_EXT+GEXT_FACE_AMT
 
 	; Initialize DSP mailbox (chill title acid groove)
 	lea	DSP_CMD,a0
@@ -199,21 +204,17 @@ Game_Update::
 	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
 	move.w	#1,hud_dirty
 
-	; --- Global Key: Keypad 9 toggles 3D SPACEWARP Preview ---
+	; --- Global Key: Keypad 9 toggles 3D SPACEWARP ON / OFF ---
 .chk_3d:
 	move.l	joy_pressed,d0
 	btst	#JOY_9,d0
 	beq.s	.dispatch
-	eor.w	#1,preview_3d
-	tst.w	preview_3d
-	beq.s	.d3_off
-	move.l	#SFX_OVERDRIVE,DSP_CMD+DCMD_SFX_ID
-	moveq	#VOX_SPACEWARP,d0	; "Spacewarp!"
-	bsr	TriggerVoice
-	bra.s	.d3_hud
-.d3_off:
+	eor.w	#1,spacewarp_en
+	tst.w	spacewarp_en
+	bne.s	.d3_sfx
+	clr.w	spacewarp_timer		; Disabled mid-warp -> smoothly return to flat 2D!
+.d3_sfx:
 	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
-.d3_hud:
 	move.w	#1,hud_dirty
 
 .dispatch:
@@ -235,6 +236,7 @@ Game_Update::
 .d_melt:
 	bsr	UpdateMeltOver
 .post_upd:
+	bsr	UpdateAIFace
 	bsr	Update3DPlane
 	rts
 
@@ -464,12 +466,12 @@ UpdatePlaying:
 	bra	.chk_bonus
 
 .sw_wait:
-	; Only trigger Spacewarp after reaching 3x combo+ (and never during fast Overdrive)
+	; Only trigger Spacewarp if enabled, after reaching 3x combo+, and never during fast Overdrive
+	tst.w	spacewarp_en
+	beq	.chk_bonus
 	tst.w	spacewarp_unlocked
 	beq	.chk_bonus
 	tst.w	fever_timer
-	bne	.chk_bonus
-	tst.w	preview_3d
 	bne	.chk_bonus
 	tst.w	spacewarp_cd
 	beq.s	.sw_trig
@@ -1224,6 +1226,79 @@ RandByte:
 	rts
 
 ; =============================================================================
+; UpdateAIFace — Drive 90s Cyber-AI Lava Morph & Real Amplitude Lip-Sync!
+; Reads DSP_CMD+DCMD_VOX_ENV ($100|peak_amp while speaking, 0 when silent),
+; smoothly morphs face_amt 0->255->0, and selects FaceMap0..3 for her lips!
+; =============================================================================
+UpdateAIFace:
+	movem.l	d0-d2/a0-a1,-(a7)
+
+	move.l	DSP_CMD+DCMD_VOX_ENV,d0
+	btst	#8,d0
+	beq.s	.silent
+
+	; --- Voice actively speaking: subtly emerge (max 166/256 ≈ 65% visibility!) ---
+	move.w	face_amt,d1
+	add.w	#28,d1
+	cmp.w	#166,d1
+	ble.s	.fa_up
+	move.w	#166,d1
+.fa_up:
+	move.w	d1,face_amt
+	move.w	#4,face_hold		; Brief 4-frame breath, then rapid melt back into lava!
+
+	; Smooth instantaneous speech loudness (0..127) for organic lip-sync
+	and.w	#$7F,d0
+	add.w	mouth_smooth,d0
+	lsr.w	#1,d0
+	move.w	d0,mouth_smooth
+	bra.s	.pick_mouth
+
+.silent:
+	; Voice finished -> close lips smoothly, linger briefly, then melt back into lava!
+	move.w	mouth_smooth,d0
+	lsr.w	#1,d0
+	move.w	d0,mouth_smooth
+
+	tst.w	face_hold
+	beq.s	.melt_away
+	subq.w	#1,face_hold
+	bra.s	.pick_mouth
+
+.melt_away:
+	move.w	face_amt,d1
+	sub.w	#22,d1			; Snappy ~0.12s dissolve back into molten lava!
+	bpl.s	.fa_dn
+	moveq	#0,d1
+.fa_dn:
+	move.w	d1,face_amt
+
+.pick_mouth:
+	; Quantize mouth_smooth (0..127) -> lip-sync frame 0..3 (closed/slight/open/wide)
+	move.w	mouth_smooth,d0
+	moveq	#0,d2
+	cmp.w	#14,d0
+	blt.s	.m_ok
+	moveq	#1,d2
+	cmp.w	#34,d0
+	blt.s	.m_ok
+	moveq	#2,d2
+	cmp.w	#64,d0
+	blt.s	.m_ok
+	moveq	#3,d2
+.m_ok:
+	lsl.w	#2,d2
+	lea	FaceMapTable,a0
+	lea	GPU_EXT,a1
+	move.l	0(a0,d2.w),GEXT_FACE_PTR(a1)
+	moveq	#0,d0
+	move.w	face_amt,d0
+	move.l	d0,GEXT_FACE_AMT(a1)
+
+	movem.l	(a7)+,d0-d2/a0-a1
+	rts
+
+; =============================================================================
 ; Update3DPlane — Smooth 3-Axis Orbital Pivot & Perspective Projection for
 ;                 Overdrive (fever_timer > 0) or Keypad [9] 3D Preview
 ; Writes 4 projected corners (sx, sy, w=2^22/Z, uv) into GPU_3D ($0410A0)
@@ -1234,13 +1309,8 @@ Update3DPlane:
 	; Determine target tilt (0 = flat 2D, 256 = full 3D orbital pivot)
 	moveq	#0,d1
 	cmp.w	#STATE_MELT_OVER,game_state
-	bne.s	.chk_act
-	clr.w	preview_3d		; Melt-O-Vision always drips flat cleanly
-	bra.s	.ease_tilt
-.chk_act:
+	beq.s	.ease_tilt		; Melt-O-Vision always drips flat cleanly
 	tst.w	spacewarp_timer
-	bne.s	.want_3d
-	tst.w	preview_3d
 	beq.s	.ease_tilt
 .want_3d:
 	move.w	#256,d1
@@ -1563,7 +1633,10 @@ ripple_max:		ds.w	1
 ripple_col:		ds.w	1
 quiet_timer:		ds.w	1
 prev_music_step:	ds.w	1
-preview_3d::		ds.w	1
+spacewarp_en::		ds.w	1
+face_amt:		ds.w	1
+face_hold:		ds.w	1
+mouth_smooth:		ds.w	1
 plane_tilt:		ds.w	1
 orbit_phase:		ds.w	1
 bank_x:			ds.w	1

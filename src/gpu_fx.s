@@ -102,13 +102,13 @@ GPU_Entry::
 	move	r16,r2			; dst_block_row = dst_fb
 	movei	#SCR_STRIDE,r29
 	movei	#.la_yloop,r30
+	; Load 90s Cyber-AI Face morph map pointer (r18) & weight 0..255 (r11)
+	movei	#(GPU_EXT+GEXT_FACE_PTR),r0
+	load	(r0),r18
+	addq	#4,r0
+	load	(r0),r11		; r11 = face_amt (0..255)
 
 .la_yloop:
-	; py = by * 4 + 2 (pixel Y center of block)
-	move	r1,r11
-	shlq	#2,r11
-	addq	#2,r11			; r11 = py
-
 	; Precompute vertical lava waves for this 4-line strip:
 	; sy1 = SinTab[(by*6 + lava_time) & 255]
 	move	r1,r3
@@ -138,8 +138,10 @@ GPU_Entry::
 	shlq	#16,r13
 	sharq	#16,r13
 
-	; |py - ripple_cy| precomputed once per row in r4!
-	move	r11,r4
+	; |py - ripple_cy| precomputed once per row in r4! (py = by * 4 + 2)
+	move	r1,r4
+	shlq	#2,r4
+	addq	#2,r4
 	sub	r27,r4
 	abs	r4			; r4 = abs(py - rcy)
 
@@ -196,6 +198,45 @@ GPU_Entry::
 .la_trough:
 	add	r0,r7			; $22..$31 velvety liquid fluid
 .la_yok:
+	; 2B. Subtle 90s Cyber-AI Face Morphing Out of Live Lava Palette (r11 = 0..166)!
+	cmpq	#0,r11
+	movei	#.la_rip,r0
+	jump	eq,(r0)			; Silent -> zero cost, pure molten lava!
+	nop
+	loadb	(r18),r6		; r6 = FaceMap[by*40 + bx]
+	addq	#1,r18			; Advance face map pointer
+	cmpq	#0,r6
+	jump	eq,(r0)			; Outside oval silhouette -> keep pure lava!
+	nop
+	move	r6,r9
+	movei	#$7F,r0
+	and	r0,r9			; r9 = target overexposed face Y ($06..$76)
+	sub	r7,r9			; signed (y_face - y_lava)
+	imult	r11,r9			; ~65% real alpha morph with live molten lava!
+	sharq	#8,r9
+	add	r9,r7			; r7 = subtly sculpted liquid lava luminance!
+	; Once face emerges (face_amt >= 72), tint into 90s overexposed white/cyan AI hologram
+	; while keeping the 65% alpha lava luminance blend rippling through her!
+	movei	#72,r0
+	cmp	r0,r11
+	movei	#.la_rip,r9
+	jump	mi,(r9)
+	nop
+	movei	#$28,r8			; Cool 90s hologram cyan-silver rim & midtones
+	btst	#7,r6			; Bit 7 = sculpted talking lips?
+	jr	eq,.la_fhi
+	nop
+	movei	#$B0,r8			; Vivid electric cyber-magenta talking lips!
+	jr	.la_rip
+	nop
+.la_fhi:
+	movei	#$52,r0			; Overexposed high-key face highlight threshold (at 65% alpha)
+	cmp	r0,r7
+	jr	mi,.la_rip
+	nop
+	movei	#$88,r8			; Blazing overexposed CRT white-silver!
+
+.la_rip:
 	; 3. Shockwave Ripple Chaos Overlay (if ripple_r > 0)!
 	cmpq	#0,r25
 	movei	#.la_pack,r0
