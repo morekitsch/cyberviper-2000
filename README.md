@@ -54,6 +54,7 @@ make run
 4. Return to the game and press **`0`** (or **`A`**) to jack in!
 
 ## Credits
+- **Original Concept:** [u/Osprey_Shower](https://www.reddit.com/user/Osprey_Shower/) on [r/thisweekinretro](https://www.reddit.com/r/thisweekinretro/) — *"A Nokia snake game for the Atari Jaguar. It could make good use of the telephone style number pad."*
 - **Design & Direction:** [morekitsch](https://github.com/morekitsch)
 - **Co-Author / Bare-Metal Assembly & Audio/FX Engineering:** Antigravity (Google DeepMind)
 
