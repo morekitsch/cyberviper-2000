@@ -13,6 +13,7 @@
 	.extern Input_PopDir
 	.extern hud_dirty
 	.extern VoiceTable
+	.extern SinTab
 
 	.text
 
@@ -28,7 +29,18 @@ Game_Init::
 	move.w	#1,combo_mult
 	clr.w	combo_timer
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
+	clr.w	spacewarp_cd
+	clr.w	spacewarp_unlocked
 	clr.w	mute_state
+	clr.w	preview_3d
+	clr.w	plane_tilt
+	clr.w	orbit_phase
+	clr.w	bank_x
+	clr.w	bank_y
+	clr.l	star_z
+	clr.l	GPU_3D+G3D_ACTIVE
+	clr.l	GPU_3D+G3D_TILT
 
 	; Initialize DSP mailbox (chill title acid groove)
 	lea	DSP_CMD,a0
@@ -48,6 +60,8 @@ EnterTitleState:
 	move.w	#STATE_TITLE,game_state
 	move.w	#1,hud_dirty
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
+	clr.w	spacewarp_unlocked
 	clr.w	ripple_r
 	clr.w	ripple_w
 	clr.w	ripple_speed
@@ -92,6 +106,9 @@ Game_StartNew:
 	move.w	#1,combo_mult
 	clr.w	combo_timer
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
+	clr.w	spacewarp_unlocked
+	clr.w	spacewarp_cd
 	clr.w	foods_eaten
 	move.w	#-1,bonus_x
 	move.w	#-1,bonus_y
@@ -124,8 +141,9 @@ Game_StartNew:
 
 	bsr	SpawnFood
 
-	; Start driving rave beat & vocal "Jack in." on Jerry DSP!
+	; Start driving rave beat & vocal "Jack in." on Jerry DSP! (Full volume immediately!)
 	lea	DSP_CMD,a0
+	move.l	#256,DCMD_VOL(a0)
 	move.l	#1,DCMD_PLAYING(a0)
 	clr.l	DCMD_INTENSITY(a0)
 	move.l	#SFX_OVERDRIVE,DCMD_SFX_ID(a0)
@@ -174,22 +192,51 @@ Game_Update::
 	btst	#JOY_HASH,d0
 	bne.s	.do_fx
 	btst	#JOY_C,d0
-	beq.s	.dispatch
+	beq.s	.chk_3d
 .do_fx:
 	addq.w	#1,fx_zone
 	and.w	#3,fx_zone
 	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
 	move.w	#1,hud_dirty
 
+	; --- Global Key: Keypad 9 toggles 3D SPACEWARP Preview ---
+.chk_3d:
+	move.l	joy_pressed,d0
+	btst	#JOY_9,d0
+	beq.s	.dispatch
+	eor.w	#1,preview_3d
+	tst.w	preview_3d
+	beq.s	.d3_off
+	move.l	#SFX_OVERDRIVE,DSP_CMD+DCMD_SFX_ID
+	moveq	#VOX_SPACEWARP,d0	; "Spacewarp!"
+	bsr	TriggerVoice
+	bra.s	.d3_hud
+.d3_off:
+	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
+.d3_hud:
+	move.w	#1,hud_dirty
+
 .dispatch:
 	move.w	game_state,d0
 	cmp.w	#STATE_TITLE,d0
-	beq	UpdateTitle
+	bne.s	.d_play
+	bsr	UpdateTitle
+	bra.s	.post_upd
+.d_play:
 	cmp.w	#STATE_PLAYING,d0
-	beq	UpdatePlaying
+	bne.s	.d_pause
+	bsr	UpdatePlaying
+	bra.s	.post_upd
+.d_pause:
 	cmp.w	#STATE_PAUSED,d0
-	beq	UpdatePaused
-	bra	UpdateMeltOver
+	bne.s	.d_melt
+	bsr	UpdatePaused
+	bra.s	.post_upd
+.d_melt:
+	bsr	UpdateMeltOver
+.post_upd:
+	bsr	Update3DPlane
+	rts
 
 ; =============================================================================
 ; UpdateTitle — Animated attract snake + mode toggle + start trigger
@@ -378,7 +425,7 @@ UpdatePlaying:
 
 .chk_fever:
 	tst.w	fever_timer
-	beq.s	.chk_bonus
+	beq.s	.chk_spacewarp
 	subq.w	#1,fever_timer
 	; During Overdrive/Turbo, fire pulsing shockwaves every 32 frames!
 	move.w	fever_timer,d0
@@ -399,7 +446,62 @@ UpdatePlaying:
 	bsr	TriggerRipple
 .fev_end_chk:
 	tst.w	fever_timer
-	bne.s	.chk_bonus
+	bne	.chk_bonus
+	move.w	#1,hud_dirty
+
+	; --- Random 3D SPACEWARP Event (separate from fast Overdrive!) ---
+.chk_spacewarp:
+	tst.w	spacewarp_timer
+	beq.s	.sw_wait
+	subq.w	#1,spacewarp_timer
+	bne	.chk_bonus
+	; Spacewarp finished -> roll next frequent random cooldown (6..10.25s = 360..615 frames!)
+	bsr	RandByte
+	and.w	#$FF,d0
+	add.w	#360,d0
+	move.w	d0,spacewarp_cd
+	move.w	#1,hud_dirty
+	bra	.chk_bonus
+
+.sw_wait:
+	; Only trigger Spacewarp after reaching 3x combo+ (and never during fast Overdrive)
+	tst.w	spacewarp_unlocked
+	beq	.chk_bonus
+	tst.w	fever_timer
+	bne	.chk_bonus
+	tst.w	preview_3d
+	bne	.chk_bonus
+	tst.w	spacewarp_cd
+	beq.s	.sw_trig
+	subq.w	#1,spacewarp_cd
+	bne	.chk_bonus
+.sw_trig:
+	; LAUNCH RANDOM 3D SPACEWARP! (~8 sec bullet-time orbital warp + "Spacewarp!" vocal)
+	move.w	#240,spacewarp_timer
+	move.l	#SFX_OVERDRIVE,DSP_CMD+DCMD_SFX_ID
+	moveq	#VOX_SPACEWARP,d0	; "Spacewarp!"
+	bsr	TriggerVoice
+	; Cosmic cyan shockwave + star burst from snake head
+	lea	SNAKE_RING,a0
+	move.w	snake_head,d0
+	add.w	d0,d0
+	moveq	#0,d1
+	moveq	#0,d2
+	move.b	0(a0,d0.w),d1
+	move.b	1(a0,d0.w),d2
+	movem.w	d1-d2,-(a7)
+	move.w	d1,d0
+	move.w	d2,d1
+	move.w	#64,d2
+	move.w	#$08,d3			; Electric cyan burst
+	bsr	RequestBurst
+	movem.w	(a7)+,d1-d2
+	move.w	d1,d0
+	move.w	d2,d1
+	move.w	#28,d2
+	moveq	#8,d3
+	move.w	#380,ripple_max
+	bsr	TriggerRipple
 	move.w	#1,hud_dirty
 
 .chk_bonus:
@@ -430,10 +532,18 @@ UpdatePlaying:
 .m_set:
 	move.l	d0,DSP_CMD+DCMD_INTENSITY
 
-	; --- Step Timer ---
+	; --- Step Timer (Overdrive is ALWAYS a fast turbo rush: step_delay - 2, min 2!) ---
 	subq.w	#1,step_timer
 	bgt	.sync_done
-	move.w	step_delay,step_timer
+	move.w	step_delay,d0
+	tst.w	fever_timer
+	beq.s	.st_reload
+	subq.w	#2,d0
+	cmp.w	#2,d0
+	bge.s	.st_reload
+	moveq	#2,d0
+.st_reload:
+	move.w	d0,step_timer
 
 	; Pop next buffered turn if available
 	bsr	Input_PopDir
@@ -562,6 +672,14 @@ UpdatePlaying:
 	addq.w	#1,combo_mult
 .cb_max:
 	move.w	#210,combo_timer
+	; Reaching 3x combo unlocks Spacewarp and queues the first warp ~1s later!
+	tst.w	spacewarp_unlocked
+	bne.s	.sw_ul_ok
+	cmp.w	#3,combo_mult
+	blt.s	.sw_ul_ok
+	move.w	#1,spacewarp_unlocked
+	move.w	#60,spacewarp_cd	; ~1.0s after hitting 3x -> "Spacewarp!" launches!
+.sw_ul_ok:
 
 	; Escalate speed smoothly as foods_eaten rises (6 -> 3 frames/step at 60 FPS)
 	move.w	foods_eaten,d0
@@ -637,11 +755,12 @@ UpdatePlaying:
 	cmp.w	bonus_y,d2
 	bne	.sync_done
 
-	; Collected OVERDRIVE ORB!
+	; Collected OVERDRIVE ORB! (Cancels Spacewarp so Overdrive is always blazing fast!)
 	move.w	#-1,bonus_x
 	move.w	#-1,bonus_y
 	clr.w	bonus_timer
-	move.w	#300,fever_timer	; 5 seconds of HYPER OVERDRIVE!
+	clr.w	spacewarp_timer
+	move.w	#300,fever_timer	; 5 seconds of FAST HYPER OVERDRIVE!
 	move.w	#FX_HYPER_WARP,fx_zone
 
 	move.w	#100,d0
@@ -683,6 +802,7 @@ TriggerCrash:
 	move.w	#STATE_MELT_OVER,game_state
 	move.w	#35,melt_lock_timer
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
 	move.w	#1,hud_dirty
 
 	; Massive 128-particle offscreen supernova + giant crash ripple!
@@ -1104,6 +1224,310 @@ RandByte:
 	rts
 
 ; =============================================================================
+; Update3DPlane — Smooth 3-Axis Orbital Pivot & Perspective Projection for
+;                 Overdrive (fever_timer > 0) or Keypad [9] 3D Preview
+; Writes 4 projected corners (sx, sy, w=2^22/Z, uv) into GPU_3D ($0410A0)
+; =============================================================================
+Update3DPlane:
+	movem.l	d0-d7/a0-a3,-(a7)
+
+	; Determine target tilt (0 = flat 2D, 256 = full 3D orbital pivot)
+	moveq	#0,d1
+	cmp.w	#STATE_MELT_OVER,game_state
+	bne.s	.chk_act
+	clr.w	preview_3d		; Melt-O-Vision always drips flat cleanly
+	bra.s	.ease_tilt
+.chk_act:
+	tst.w	spacewarp_timer
+	bne.s	.want_3d
+	tst.w	preview_3d
+	beq.s	.ease_tilt
+.want_3d:
+	move.w	#256,d1
+
+.ease_tilt:
+	move.w	plane_tilt,d0
+	cmp.w	d1,d0
+	beq.s	.tilt_ok
+	blt.s	.tilt_up
+	subq.w	#8,d0
+	bpl.s	.tilt_st
+	moveq	#0,d0
+	bra.s	.tilt_st
+.tilt_up:
+	addq.w	#8,d0
+	cmp.w	#256,d0
+	ble.s	.tilt_st
+	move.w	#256,d0
+.tilt_st:
+	move.w	d0,plane_tilt
+.tilt_ok:
+	tst.w	d0
+	bne.s	.do_3d
+	; Completely flat -> skip 3D stage on Tom GPU!
+	clr.l	GPU_3D+G3D_ACTIVE
+	clr.l	GPU_3D+G3D_TILT
+	movem.l	(a7)+,d0-d7/a0-a3
+	rts
+
+.do_3d:
+	; Advance orbital phase & hyperspace stars (freeze when paused!)
+	cmp.w	#STATE_PAUSED,game_state
+	beq.s	.no_adv
+	addq.w	#1,orbit_phase
+	addq.l	#3,star_z
+
+	; Ease snake-reactive banking toward current snake heading
+	moveq	#0,d2			; target bank_x
+	moveq	#0,d3			; target bank_y
+	move.w	snake_dir,d4
+	cmp.w	#DIR_RIGHT,d4
+	bne.s	.bk_lt
+	move.w	#48,d2
+	bra.s	.bk_ease
+.bk_lt:	cmp.w	#DIR_LEFT,d4
+	bne.s	.bk_up
+	move.w	#-48,d2
+	bra.s	.bk_ease
+.bk_up:	cmp.w	#DIR_UP,d4
+	bne.s	.bk_dn
+	move.w	#32,d3
+	bra.s	.bk_ease
+.bk_dn:	move.w	#-32,d3
+.bk_ease:
+	move.w	bank_x,d4
+	cmp.w	d2,d4
+	beq.s	.bkx_ok
+	blt.s	.bkx_p
+	subq.w	#4,d4
+	bra.s	.bkx_ok
+.bkx_p:	addq.w	#4,d4
+.bkx_ok:
+	move.w	d4,bank_x
+
+	move.w	bank_y,d4
+	cmp.w	d3,d4
+	beq.s	.bky_ok
+	blt.s	.bky_p
+	subq.w	#4,d4
+	bra.s	.bky_ok
+.bky_p:	addq.w	#4,d4
+.bky_ok:
+	move.w	d4,bank_y
+
+.no_adv:
+	lea	SinTab,a2
+	lea	SinTab+128,a3		; CosTab = SinTab + 128 bytes (68k d8(An,Xn) max is +127!)
+	move.w	plane_tilt,d7		; d7.w = tilt (1..256)
+	move.w	orbit_phase,d6
+
+	; --- 1. Pitch angle rx (base ~28 deg + gentle bob + snake up/down lean) ---
+	move.w	d6,d0
+	add.w	d0,d0
+	and.w	#$FF,d0
+	add.w	d0,d0
+	move.w	0(a2,d0.w),d1		; -127..+127
+	asr.w	#5,d1			; -4..+3
+	add.w	#20,d1			; base pitch ~28 deg
+	move.w	bank_y,d2
+	asr.w	#3,d2			; -4..+4
+	add.w	d2,d1
+	muls	d7,d1
+	asr.l	#8,d1			; rx scaled by tilt/256
+	and.w	#$FF,d1
+	add.w	d1,d1
+	move.w	0(a2,d1.w),m_sx		; sin(rx)
+	move.w	0(a3,d1.w),m_cx		; cos(rx)
+
+	; --- 2. Yaw angle ry (smooth +/-25 deg orbital pivot in space) ---
+	move.w	d6,d0
+	move.w	d6,d1
+	lsr.w	#1,d1
+	add.w	d1,d0			; orbit_phase * 1.5
+	and.w	#$FF,d0
+	add.w	d0,d0
+	move.w	0(a2,d0.w),d1		; -127..+127
+	muls	#18,d1
+	asr.l	#7,d1			; -18..+18 (~ +/-25 deg)
+	muls	d7,d1
+	asr.l	#8,d1			; ry scaled by tilt/256
+	and.w	#$FF,d1
+	add.w	d1,d1
+	move.w	0(a2,d1.w),m_sy		; sin(ry)
+	move.w	0(a3,d1.w),m_cy		; cos(ry)
+
+	; --- 3. Roll angle rz (gentle +/-12 deg rock + reactive snake banking!) ---
+	move.w	d6,d0
+	add.w	d0,d0
+	add.w	#64,d0
+	and.w	#$FF,d0
+	add.w	d0,d0
+	move.w	0(a2,d0.w),d1		; -127..+127
+	muls	#9,d1
+	asr.l	#7,d1			; -9..+9 (~ +/-12.5 deg)
+	move.w	bank_x,d2
+	asr.w	#3,d2			; -6..+6 (~ +/-8 deg reactive bank)
+	add.w	d2,d1
+	muls	d7,d1
+	asr.l	#8,d1			; rz scaled by tilt/256
+	and.w	#$FF,d1
+	add.w	d1,d1
+	move.w	0(a2,d1.w),m_sz		; sin(rz)
+	move.w	0(a3,d1.w),m_cz		; cos(rz)
+
+	; --- 4. Compute rotated basis vectors R=(Rx,Ry,Rz) and D=(Dx,Dy,Dz) ---
+	; R = Rz * Ry * (127, 0, 0)
+	move.w	m_cy,d0
+	muls	m_cz,d0
+	asr.l	#7,d0
+	move.w	d0,m_rx
+
+	move.w	m_cy,d0
+	muls	m_sz,d0
+	asr.l	#7,d0
+	move.w	d0,m_ry
+
+	move.w	m_sy,d0
+	neg.w	d0
+	move.w	d0,m_rz
+
+	; D = Rz * Ry * Rx * (0, 127, 0)
+	; D1 = (0, cx, -sx); D2 = ((-sx*sy)>>7, cx, (-sx*cy)>>7)
+	move.w	m_sx,d4
+	neg.w	d4			; d4 = -sx
+	move.w	d4,d0
+	muls	m_sy,d0
+	asr.l	#7,d0			; d0 = D2x
+	move.w	m_cx,d1			; d1 = D2y
+	move.w	d4,d2
+	muls	m_cy,d2
+	asr.l	#7,d2
+	move.w	d2,m_dz			; Dz = D2z
+
+	; Dx = (D2x*cz - D2y*sz) >> 7
+	move.w	d0,d2
+	muls	m_cz,d2
+	move.w	d1,d3
+	muls	m_sz,d3
+	sub.l	d3,d2
+	asr.l	#7,d2
+	move.w	d2,m_dx
+
+	; Dy = (D2x*sz + D2y*cz) >> 7
+	move.w	d0,d2
+	muls	m_sz,d2
+	move.w	d1,d3
+	muls	m_cz,d3
+	add.l	d3,d2
+	asr.l	#7,d2
+	move.w	d2,m_dy
+
+	; --- 5. Camera distance Z_cam (254 flat -> 384 tilted, pulses on 909 kick!) ---
+	move.w	#130,d0
+	muls	d7,d0
+	asr.l	#8,d0
+	add.w	#254,d0
+	move.l	DSP_CMD+DCMD_BEAT_PULSE,d1
+	mulu	d7,d1
+	lsr.l	#8,d1
+	lsr.l	#4,d1			; 0..15 kick zoom pulse
+	sub.w	d1,d0
+	move.w	d0,m_zcam
+
+	; --- 6. Project 4 arena plane corners into GPU_3D ($0410A0) ---
+	lea	GPU_3D,a3
+	moveq	#0,d0
+	move.w	d7,d0
+	move.l	d0,G3D_TILT(a3)
+	move.l	star_z,G3D_STAR_Z(a3)
+
+	; V0: Top-Left (-160, -120) -> (u=1, v=1)
+	lea	G3D_V0(a3),a0
+	move.w	#-160,d0
+	move.w	#-120,d1
+	move.l	#((1<<16)|1),d2
+	bsr	ProjectCorner
+
+	; V1: Top-Right (+160, -120) -> (u=318, v=1)
+	lea	G3D_V1(a3),a0
+	move.w	#160,d0
+	move.w	#-120,d1
+	move.l	#((318<<16)|1),d2
+	bsr	ProjectCorner
+
+	; V2: Bottom-Right (+160, +120) -> (u=318, v=238)
+	lea	G3D_V2(a3),a0
+	move.w	#160,d0
+	move.w	#120,d1
+	move.l	#((318<<16)|238),d2
+	bsr	ProjectCorner
+
+	; V3: Bottom-Left (-160, +120) -> (u=1, v=238)
+	lea	G3D_V3(a3),a0
+	move.w	#-160,d0
+	move.w	#120,d1
+	move.l	#((1<<16)|238),d2
+	bsr	ProjectCorner
+
+	move.l	#1,G3D_ACTIVE(a3)
+	movem.l	(a7)+,d0-d7/a0-a3
+	rts
+
+; ProjectCorner: d0.w=lx, d1.w=ly, d2.l=(u<<16)|v, a0=dest vertex (4 longs)
+ProjectCorner:
+	; X = (lx*Rx + ly*Dx) >> 7
+	move.w	d0,d3
+	muls	m_rx,d3
+	move.w	d1,d4
+	muls	m_dx,d4
+	add.l	d4,d3
+	asr.l	#7,d3			; d3 = X
+
+	; Y = (lx*Ry + ly*Dy) >> 7
+	move.w	d0,d4
+	muls	m_ry,d4
+	move.w	d1,d5
+	muls	m_dy,d5
+	add.l	d5,d4
+	asr.l	#7,d4			; d4 = Y
+
+	; Z = ((lx*Rz + ly*Dz) >> 7) + Z_cam (clamped >= 128)
+	move.w	d0,d5
+	muls	m_rz,d5
+	move.w	d1,d6
+	muls	m_dz,d6
+	add.l	d6,d5
+	asr.l	#7,d5
+	add.w	m_zcam,d5
+	cmp.w	#132,d5
+	bge.s	.z_ok
+	move.w	#132,d5
+.z_ok:
+	; sx = 160 + (X << 8) / Z
+	asl.l	#8,d3
+	divs	d5,d3
+	ext.l	d3
+	add.l	#160,d3
+	move.l	d3,(a0)+
+
+	; sy = 120 + (Y << 8) / Z
+	asl.l	#8,d4
+	divs	d5,d4
+	ext.l	d4
+	add.l	#120,d4
+	move.l	d4,(a0)+
+
+	; w = $00400000 / Z (unsigned 16-bit result: 6,000..32,768)
+	move.l	#$00400000,d3
+	divu	d5,d3
+	and.l	#$0000FFFF,d3
+	move.l	d3,(a0)+
+
+	; uv = (u << 16) | v
+	move.l	d2,(a0)+
+	rts
+
+; =============================================================================
 ; BSS
 ; =============================================================================
 	.bss
@@ -1117,6 +1541,9 @@ hi_score::		ds.l	1
 combo_mult::		ds.w	1
 combo_timer:		ds.w	1
 fever_timer::		ds.w	1
+spacewarp_timer::	ds.w	1
+spacewarp_cd:		ds.w	1
+spacewarp_unlocked:	ds.w	1
 foods_eaten:		ds.w	1
 snake_head:		ds.w	1
 snake_len:		ds.w	1
@@ -1136,6 +1563,25 @@ ripple_max:		ds.w	1
 ripple_col:		ds.w	1
 quiet_timer:		ds.w	1
 prev_music_step:	ds.w	1
+preview_3d::		ds.w	1
+plane_tilt:		ds.w	1
+orbit_phase:		ds.w	1
+bank_x:			ds.w	1
+bank_y:			ds.w	1
+m_sx:			ds.w	1
+m_cx:			ds.w	1
+m_sy:			ds.w	1
+m_cy:			ds.w	1
+m_sz:			ds.w	1
+m_cz:			ds.w	1
+m_rx:			ds.w	1
+m_ry:			ds.w	1
+m_rz:			ds.w	1
+m_dx:			ds.w	1
+m_dy:			ds.w	1
+m_dz:			ds.w	1
+m_zcam:			ds.w	1
+star_z:			ds.l	1
 ripple_xy:		ds.l	1
 rng_seed:		ds.l	1
 occ_grid:		ds.b	GRID_W*GRID_H

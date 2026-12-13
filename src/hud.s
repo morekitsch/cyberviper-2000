@@ -15,6 +15,8 @@
 	.extern hi_score
 	.extern combo_mult
 	.extern fever_timer
+	.extern spacewarp_timer
+	.extern preview_3d
 
 	.text
 
@@ -96,10 +98,10 @@ DrawTitleHUD:
 	move.w	#CRY_WHITE,d2
 	bsr	DrawStr1x
 
-	; Mode line: "[*] MODE: CYBER WALL" (21 chars * 8 = 168px -> X=76)
+	; Mode line: "[*] MODE: CYBER WALL"
 	lea	str_mode_lbl,a0
 	move.w	#72,d0
-	move.w	#148,d1
+	move.w	#144,d1
 	move.w	#CRY_CYAN,d2
 	bsr	DrawStr1x
 
@@ -113,26 +115,46 @@ DrawTitleHUD:
 	move.w	#CRY_LIME,d2
 .m_draw:
 	move.w	#152,d0
-	move.w	#148,d1
+	move.w	#144,d1
 	bsr	DrawStr1x
 
-	; FX Zone line: "[#] FX ZONE:  NEON ECHO  " (25 chars -> X=60)
+	; FX Zone line: "[#] FX ZONE:  NEON ECHO"
 	lea	str_fx_hint,a0
 	move.w	#60,d0
-	move.w	#162,d1
+	move.w	#156,d1
 	move.w	#CRY_HOTPINK,d2
 	bsr	DrawStr1x
 
 	bsr	GetZoneStr
 	move.w	#164,d0
-	move.w	#162,d1
+	move.w	#156,d1
 	move.w	#CRY_WHITE,d2
+	bsr	DrawStr1x
+
+	; Spacewarp toggle line: "[9] SPACEWARP: OFF / ON"
+	lea	str_sw_hint,a0
+	move.w	#68,d0
+	move.w	#168,d1
+	move.w	#CRY_CYAN,d2
+	bsr	DrawStr1x
+
+	tst.w	preview_3d
+	beq.s	.sw_off
+	lea	str_on,a0
+	move.w	#CRY_YELLOW,d2
+	bra.s	.sw_draw
+.sw_off:
+	lea	str_off,a0
+	move.w	#CRY_SILVER,d2
+.sw_draw:
+	move.w	#188,d0
+	move.w	#168,d1
 	bsr	DrawStr1x
 
 	; Start prompt (27 chars * 8 = 216px -> X=52)
 	lea	str_start,a0
 	move.w	#52,d0
-	move.w	#184,d1
+	move.w	#186,d1
 	move.w	#CRY_YELLOW,d2
 	bsr	DrawStr1x
 
@@ -197,13 +219,25 @@ DrawPlayingHUD:
 	move.w	#CRY_LIME,d2
 	bsr	DrawChar1x
 
-	; Zone / Overdrive badge
+	; Zone / Overdrive / Spacewarp badge
 	tst.w	fever_timer
-	beq.s	.show_zone
+	beq.s	.chk_sw_hud
 	lea	str_overdrive,a0
 	move.w	#208,d0
 	move.w	#8,d1
 	move.w	#CRY_YELLOW,d2
+	bsr	DrawStr1x
+	bra.s	.row2
+.chk_sw_hud:
+	tst.w	spacewarp_timer
+	bne.s	.show_sw
+	tst.w	preview_3d
+	beq.s	.show_zone
+.show_sw:
+	lea	str_spacewarp,a0
+	move.w	#208,d0
+	move.w	#8,d1
+	move.w	#CRY_CYAN,d2
 	bsr	DrawStr1x
 	bra.s	.row2
 .show_zone:
@@ -229,7 +263,7 @@ DrawPlayingHUD:
 	bsr	DrawStr1x
 
 	lea	str_mini_keys,a0
-	move.w	#80,d0
+	move.w	#72,d0
 	move.w	#20,d1
 	move.w	#CRY_SILVER,d2
 	bsr	DrawStr1x
@@ -483,6 +517,9 @@ str_mode_lbl:	dc.b	"[*] MODE: ",0
 str_mode_wall:	dc.b	"CYBER WALL",0
 str_mode_wrap:	dc.b	"TOROID WRAP",0
 str_fx_hint:	dc.b	"[#] FX ZONE:  ",0
+str_sw_hint:	dc.b	"[9] SPACEWARP: ",0
+str_on:		dc.b	"ON ",0
+str_off:	dc.b	"OFF",0
 str_start:	dc.b	"PRESS [0] OR [A] TO JACK IN",0
 str_hi_lbl:	dc.b	"HI-SCORE: ",0
 
@@ -490,9 +527,10 @@ str_sc_lbl:	dc.b	"SC:",0
 str_hi_s:	dc.b	"HI:",0
 str_x:		dc.b	"X",0
 str_overdrive:	dc.b	"*OVERDRIVE*",0
+str_spacewarp:	dc.b	"*SPACEWARP*",0
 str_tag_wall:	dc.b	"[WALL]",0
 str_tag_wrap:	dc.b	"[WRAP]",0
-str_mini_keys:	dc.b	"2468:MOVE 5:PAUSE #:FX",0
+str_mini_keys:	dc.b	"2468:MV 5:P #:FX 9:WARP",0
 str_muted:	dc.b	"MUTE",0
 
 str_z0:		dc.b	"NEON ECHO  ",0

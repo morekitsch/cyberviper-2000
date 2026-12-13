@@ -365,6 +365,7 @@ GPU_Entry::
 	addq	#8,r5
 	add	r4,r3			; apply directional slipstream dx!
 	movei	#.wk_xloop,r11
+	movei	#.wk_skip,r10		; Preload skip target outside 24,640-iter loop!
 
 .wk_xloop:
 	load	(r3),r7
@@ -372,21 +373,20 @@ GPU_Entry::
 	move	r7,r8
 	and	r31,r8			; Fast skip (~96% of arena): neither pixel >= $80 -> keep lava!
 	cmpq	#0,r8
-	movei	#.wk_skip,r0
-	jump	eq,(r0)
+	jump	eq,(r10)
 	nop
 	; Exclude stationary Food & Overdrive Orb pixels (tagged with Y == $FE)!
 	; Check right pixel low byte (bits 7..0) and left pixel low byte (bits 23..16)
 	move	r7,r8
 	and	r12,r8
 	cmp	r13,r8
-	jump	eq,(r0)			; Right pixel is stationary pickup -> do not trail!
+	jump	eq,(r10)		; Right pixel is stationary pickup -> do not trail!
 	nop
 	move	r7,r8
 	shrq	#16,r8
 	and	r12,r8
 	cmp	r13,r8
-	jump	eq,(r0)			; Left pixel is stationary pickup -> do not trail!
+	jump	eq,(r10)		; Left pixel is stationary pickup -> do not trail!
 	nop
 	; Cool glowing liquid snake/particle wake (7/8 or 15/16) & write if still >= $80!
 	move	r7,r9
@@ -1187,8 +1187,729 @@ Stage4_Particles:
 	nop
 
 ; =============================================================================
+; STAGE 4.5: 3D Overdrive Perspective Plane Pivot (Tom GPU + 64-bit Blitter!)
+; Projects live 320x240 2D arena (r16) onto a 3-axis pivoting 3D monolith slab
+; floating in starry hyperspace (FB_3D_A / FB_3D_B). Zero cost when flat 2D!
+; =============================================================================
+Stage45_3DPlane:
+	movei	#GPU_3D,r24
+	load	(r24),r0		; G3D_ACTIVE
+	cmpq	#0,r0
+	movei	#Stage5_Done,r1
+	jump	eq,(r1)
+	nop
+
+	; Ensure standard unsigned integer divide mode (G_DIVCTRL = 0)
+	moveq	#0,r0
+	movei	#G_DIVCTRL,r1
+	store	r0,(r1)
+
+	; Load output 3D framebuffer into r25 (preserved throughout Stage 4.5)
+	move	r24,r0
+	addq	#G3D_OUT_FB,r0
+	load	(r0),r25		; r25 = FB_3D_A or FB_3D_B
+	movei	#B_CMD,r29		; r29 = Blitter command/status ($F02238)
+
+	; --- Draw crisp 2px holographic cyan-white rim around outer edge of 2D card ---
+	movei	#$08FF08FF,r2		; Blazing electric cyan slab rim
+	movei	#SCR_STRIDE,r7
+	move	r16,r3
+	add	r7,r3			; y = 1
+	movei	#(237*SCR_STRIDE),r4
+	add	r16,r4			; y = 237
+	movei	#160,r5			; 160 longs = 320 px
+.rim_h:
+	store	r2,(r3)
+	add	r7,r3
+	store	r2,(r3)
+	sub	r7,r3
+	addq	#4,r3
+	store	r2,(r4)
+	add	r7,r4
+	store	r2,(r4)
+	sub	r7,r4
+	addq	#4,r4
+	subq	#1,r5
+	jr	ne,.rim_h
+	nop
+
+	move	r16,r3
+	addq	#2,r3			; x = 1..2
+	movei	#(317*2),r4
+	add	r16,r4			; x = 317..318
+	movei	#SCR_H,r5
+.rim_v:
+	storew	r2,(r3)
+	addq	#2,r3
+	storew	r2,(r3)
+	subq	#2,r3
+	add	r7,r3
+	storew	r2,(r4)
+	addq	#2,r4
+	storew	r2,(r4)
+	subq	#2,r4
+	add	r7,r4
+	subq	#1,r5
+	jr	ne,.rim_v
+	nop
+
+	; --- 4.5A: Kick 64-bit Phrase-Mode Blitter Clear of FB_3D to pitch black ---
+.wait_b0:
+	nop
+	nop
+	nop
+	load	(r29),r0
+	btst	#0,r0
+	jr	eq,.wait_b0
+	nop
+
+	movei	#A1_BASE,r1
+	store	r25,(r1)		; A1_BASE = FB_3D
+	movei	#$00004220,r0		; PITCH1 | PIXEL16 | WID320 | XADDPHR
+	movei	#A1_FLAGS,r1
+	store	r0,(r1)
+	moveq	#0,r0
+	movei	#A1_PIXEL,r1
+	store	r0,(r1)
+	movei	#A1_FPIXEL,r1
+	store	r0,(r1)
+	movei	#$0001FEC0,r0		; Y += 1, X -= 320
+	movei	#A1_STEP,r1
+	store	r0,(r1)
+	moveq	#0,r0
+	movei	#A1_FSTEP,r1
+	store	r0,(r1)
+	movei	#B_PATD,r1
+	store	r0,(r1)
+	addq	#4,r1
+	store	r0,(r1)
+	movei	#$00F00140,r0		; 240 lines x 320 pixels
+	movei	#B_COUNT,r1
+	store	r0,(r1)
+	movei	#$00010200,r0		; PATDSEL | UPDA1 (runs in parallel with GPU!)
+	store	r0,(r29)
+
+	; --- 4.5B: Initialize SCAN_TABLE (240 rows) while Blitter clears FB_3D! ---
+	movei	#SCAN_TABLE,r28
+	move	r28,r1
+	movei	#SCR_H,r2
+	movei	#$00007FFF,r3		; xL init = +32767
+	movei	#$FFFF8001,r4		; xR init = -32767
+.st_init:
+	store	r3,(r1)			; +0: xL
+	addq	#16,r1
+	store	r4,(r1)			; +16: xR
+	addq	#16,r1
+	subq	#1,r2
+	jr	ne,.st_init
+	nop
+
+	; --- Walk all 4 perspective quad edges: V0->V1, V1->V2, V2->V3, V3->V0 ---
+	movei	#(GPU_3D+G3D_V0),r20
+	movei	#(GPU_3D+G3D_V1),r21
+	movei	#.ed1,r26
+	movei	#WalkEdge3D,r0
+	jump	(r0)
+	nop
+.ed1:
+	movei	#(GPU_3D+G3D_V1),r20
+	movei	#(GPU_3D+G3D_V2),r21
+	movei	#.ed2,r26
+	movei	#WalkEdge3D,r0
+	jump	(r0)
+	nop
+.ed2:
+	movei	#(GPU_3D+G3D_V2),r20
+	movei	#(GPU_3D+G3D_V3),r21
+	movei	#.ed3,r26
+	movei	#WalkEdge3D,r0
+	jump	(r0)
+	nop
+.ed3:
+	movei	#(GPU_3D+G3D_V3),r20
+	movei	#(GPU_3D+G3D_V0),r21
+	movei	#.ed_done,r26
+	movei	#WalkEdge3D,r0
+	jump	(r0)
+	nop
+
+.ed_done:
+	; --- 4.5C: Wait for Blitter Clear, then plot 24 3D Hyperspace Warp Stars ---
+.wait_clr:
+	nop
+	nop
+	nop
+	load	(r29),r0
+	btst	#0,r0
+	jr	eq,.wait_clr
+	nop
+
+	movei	#(GPU_3D+G3D_STAR_Z),r0
+	load	(r0),r20		; r20 = star_z
+	moveq	#0,r1			; i = 0..47
+	movei	#SCR_STRIDE,r21
+	movei	#.star_lp,r22
+	movei	#.star_nxt,r23
+.star_lp:
+	; z = ((i*11 - star_z) & 127) + 16  (range 16..143)
+	move	r1,r19
+	shlq	#3,r19
+	add	r1,r19
+	add	r1,r19
+	add	r1,r19			; i * 11
+	sub	r20,r19
+	movei	#$7F,r0
+	and	r0,r19
+	addq	#16,r19			; r19 = z (unsigned > 0)
+
+	; sx0 = ((i*73 + 19) & 255) - 128
+	movei	#73,r0
+	move	r1,r18
+	mult	r0,r18
+	addq	#19,r18
+	movei	#$FF,r0
+	and	r0,r18
+	movei	#128,r0
+	sub	r0,r18
+	shlq	#6,r18			; sx0 << 6
+	movei	#.st_px,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.st_px:
+	movei	#160,r0
+	add	r0,r18
+	move	r18,r2			; r2 = px
+
+	; sy0 = ((i*151 + 47) & 255) - 128
+	movei	#151,r0
+	move	r1,r18
+	mult	r0,r18
+	movei	#47,r0
+	add	r0,r18
+	movei	#$FF,r0
+	and	r0,r18
+	movei	#128,r0
+	sub	r0,r18
+	shlq	#6,r18			; sy0 << 6
+	movei	#.st_py,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.st_py:
+	movei	#120,r0
+	add	r0,r18
+	move	r18,r3			; r3 = py
+
+	; Clip star to [2..317, 2..237]
+	cmpq	#2,r2
+	jump	mi,(r23)
+	nop
+	movei	#317,r0
+	cmp	r0,r2
+	jump	pl,(r23)
+	nop
+	cmpq	#2,r3
+	jump	mi,(r23)
+	nop
+	movei	#237,r0
+	cmp	r0,r3
+	jump	pl,(r23)
+	nop
+
+	; Star color: bright = 255 - (z << 1), chroma alternates cyan/white/violet
+	movei	#255,r4
+	move	r19,r0
+	shlq	#1,r0
+	sub	r0,r4
+	cmpq	#15,r4
+	jr	pl,.st_bok
+	nop
+	moveq	#15,r4
+.st_bok:
+	move	r1,r5
+	moveq	#3,r0
+	and	r0,r5
+	movei	#$8800,r6		; White star default
+	cmpq	#1,r5
+	jr	ne,.st_c2
+	nop
+	movei	#$0800,r6		; Icy cyan star
+.st_c2:	cmpq	#2,r5
+	jr	ne,.st_cok
+	nop
+	movei	#$4000,r6		; Electric violet star
+.st_cok:
+	or	r4,r6			; CRY16 star pixel
+
+	mult	r21,r3
+	shlq	#1,r2
+	add	r2,r3
+	add	r25,r3			; ptr in FB_3D
+	storew	r6,(r3)
+	; Close stars (z < 56) glow as 2x2 warp glints!
+	movei	#56,r0
+	cmp	r0,r19
+	jump	pl,(r23)
+	nop
+	addq	#2,r3
+	storew	r6,(r3)
+	subq	#2,r3
+	add	r21,r3
+	storew	r6,(r3)
+	addq	#2,r3
+	storew	r6,(r3)
+
+.star_nxt:
+	addq	#1,r1
+	movei	#24,r0
+	cmp	r0,r1
+	jump	ne,(r22)
+	nop
+
+	; --- 4.5D: Configure Blitter Once for 3D Perspective Texture-Mapped Spans ---
+	movei	#A1_BASE,r0
+	store	r16,(r0)		; A1 = live 2D arena texture (dst_fb)
+	movei	#$00034220,r1		; PITCH1 | PIXEL16 | WID320 | XADDINC
+	movei	#A1_FLAGS,r0
+	store	r1,(r0)
+	movei	#A2_BASE,r0
+	store	r25,(r0)		; A2 = 3D output framebuffer (FB_3D)
+	movei	#$00014220,r1		; PITCH1 | PIXEL16 | WID320 | XADDPIX
+	movei	#A2_FLAGS,r0
+	store	r1,(r0)
+
+	; --- Scanline Rasterizer Loop (y = 0..239, 1 fast Blitter span/line!) ---
+	moveq	#0,r15			; r15 = y (0..239)
+	movei	#SCAN_TABLE,r28		; r28 = current scanline edge entry
+	movei	#$01800801,r30		; SRCEN | DSTA2 (bit 11!) | LFU_REPLACE
+	movei	#$0000FFFF,r31		; 16-bit fractional mask
+
+.scan_yloop:
+	move	r28,r0
+	load	(r0),r1			; r1 = xL
+	movei	#$7FFF,r9
+	cmp	r9,r1			; Early skip empty black-space scanlines (saves 7 DRAM reads!)
+	movei	#.scan_next,r9
+	jump	eq,(r9)
+	nop
+	addq	#4,r0
+	load	(r0),r2			; r2 = uzL
+	addq	#4,r0
+	load	(r0),r3			; r3 = vzL
+	addq	#4,r0
+	load	(r0),r4			; r4 = wL
+	addq	#4,r0
+	load	(r0),r5			; r5 = xR
+	addq	#4,r0
+	load	(r0),r6			; r6 = uzR
+	addq	#4,r0
+	load	(r0),r7			; r7 = vzR
+	addq	#4,r0
+	load	(r0),r8			; r8 = wR
+
+	; Reject empty / offscreen / zero-w scanlines
+	movei	#.scan_next,r0
+	cmp	r5,r1			; xL >= xR?
+	jump	pl,(r0)
+	nop
+	cmpq	#0,r5			; xR <= 0?
+	jump	mi,(r0)
+	nop
+	movei	#320,r9
+	cmp	r9,r1			; xL >= 320?
+	jump	pl,(r0)
+	nop
+	cmpq	#0,r4			; wL == 0?
+	jump	eq,(r0)
+	nop
+	cmpq	#0,r8			; wR == 0?
+	jump	eq,(r0)
+	nop
+
+	; Compute exact perspective endpoints (uL, vL) and (uR, vR) in 16.16 fixed point:
+	; u = ((uz << 7) / w) << 9
+	shlq	#7,r2
+	div	r4,r2
+	shlq	#9,r2			; r2 = uL (16.16)
+
+	shlq	#7,r3
+	div	r4,r3
+	shlq	#9,r3			; r3 = vL (16.16)
+
+	shlq	#7,r6
+	div	r8,r6
+	shlq	#9,r6			; r6 = uR (16.16)
+
+	shlq	#7,r7
+	div	r8,r7
+	shlq	#9,r7			; r7 = vR (16.16)
+
+	; Kick single hardware Blitter span (xL, uL, vL) -> (xR, uR, vR)
+	; BlitSpan inputs: r1=x0, r2=x1, r3=u0, r4=v0, r6=u1, r7=v1, r26=ret
+	move	r3,r4			; v0 = vL
+	move	r2,r3			; u0 = uL
+	move	r5,r2			; x1 = xR
+	movei	#.scan_next,r26
+	movei	#BlitSpan3D,r0
+	jump	(r0)
+	nop
+
+.scan_next:
+	addq	#32,r28			; Next SCAN_TABLE row
+	addq	#1,r15
+	movei	#SCR_H,r0
+	cmp	r0,r15
+	movei	#.scan_yloop,r0
+	jump	ne,(r0)
+	nop
+
+	; Wait for final Blitter span to finish before signalling GCMD_DONE = 1!
+.wait_end3d:
+	nop
+	nop
+	nop
+	load	(r29),r0
+	btst	#0,r0
+	jr	eq,.wait_end3d
+	nop
+	movei	#Stage5_Done,r0
+	jump	(r0)
+	nop
+
+; =============================================================================
+; SDiv3D — Signed 32-bit Divide: r18 = signed(r18) / unsigned(r19 > 0)
+; Return address in r27; clobbers r0 only!
+; =============================================================================
+SDiv3D:
+	moveq	#0,r0
+	cmpq	#0,r18
+	jr	pl,.sd_pos
+	nop
+	neg	r18
+	moveq	#1,r0
+.sd_pos:
+	div	r19,r18
+	cmpq	#0,r0
+	jr	eq,.sd_done
+	nop
+	neg	r18
+.sd_done:
+	jump	(r27)
+	nop
+
+; =============================================================================
+; WalkEdge3D — Perspective Edge Walker (r20=VertA, r21=VertB, r26=ret)
+; Updates SCAN_TABLE (r28) left/right bounds for y in [0..239]
+; =============================================================================
+WalkEdge3D:
+	; Load yA, yB
+	move	r20,r0
+	addq	#4,r0
+	load	(r0),r1			; yA
+	move	r21,r0
+	addq	#4,r0
+	load	(r0),r2			; yB
+	cmp	r1,r2
+	jump	eq,(r26)		; Horizontal edge -> skip
+	nop
+	jr	pl,.we_ord
+	nop
+	; Swap r20 <-> r21 so yA < yB
+	move	r20,r0
+	move	r21,r20
+	move	r0,r21
+	move	r1,r0
+	move	r2,r1
+	move	r0,r2
+.we_ord:
+	move	r2,r19
+	sub	r1,r19			; r19 = dy (> 0)
+
+	; Load VertA: xA, wA, uA, vA -> compute uzA, vzA
+	load	(r20),r3		; xA
+	move	r20,r0
+	addq	#8,r0
+	load	(r0),r9			; wA
+	addq	#4,r0
+	load	(r0),r12		; uvA
+	move	r12,r5
+	shrq	#16,r5			; uA
+	movei	#$FFFF,r0
+	and	r0,r12			; vA
+	mult	r9,r5			; r5 = uzA = uA * wA
+	move	r12,r7
+	mult	r9,r7			; r7 = vzA = vA * wA
+
+	; Load VertB: xB, wB, uB, vB -> compute uzB, vzB
+	load	(r21),r4		; xB
+	move	r21,r0
+	addq	#8,r0
+	load	(r0),r10		; wB
+	addq	#4,r0
+	load	(r0),r12		; uvB
+	move	r12,r6
+	shrq	#16,r6			; uB
+	movei	#$FFFF,r0
+	and	r0,r12			; vB
+	mult	r10,r6			; r6 = uzB = uB * wB
+	move	r12,r8
+	mult	r10,r8			; r8 = vzB = vB * wB
+
+	; dx = ((xB - xA) << 16) / dy
+	move	r4,r18
+	sub	r3,r18
+	shlq	#16,r18
+	movei	#.we_dx,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.we_dx:
+	move	r18,r4			; r4 = dx (16.16)
+	shlq	#16,r3
+	movei	#$8000,r0
+	add	r0,r3			; r3 = x_cur = (xA << 16) + 0.5
+
+	; duz = (uzB - uzA) / dy
+	move	r6,r18
+	sub	r5,r18
+	movei	#.we_duz,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.we_duz:
+	move	r18,r6			; r6 = duz
+
+	; dvz = (vzB - vzA) / dy
+	move	r8,r18
+	sub	r7,r18
+	movei	#.we_dvz,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.we_dvz:
+	move	r18,r8			; r8 = dvz
+
+	; dw = ((wB - wA) << 8) / dy  (24.8 fixed point for smooth perspective!)
+	move	r10,r18
+	sub	r9,r18
+	shlq	#8,r18
+	movei	#.we_dw,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.we_dw:
+	move	r18,r10			; r10 = dw (24.8)
+	shlq	#8,r9			; r9 = w_cur (24.8)
+
+	movei	#SCR_H,r11
+	movei	#.we_loop,r27
+.we_loop:
+	; Only write SCAN_TABLE if 0 <= y < 240
+	movei	#.we_step,r0
+	cmpq	#0,r1
+	jump	mi,(r0)
+	nop
+	cmp	r11,r1
+	jump	pl,(r0)
+	nop
+
+	move	r3,r12
+	sharq	#16,r12			; r12 = px
+	move	r9,r13
+	shrq	#8,r13			; r13 = w_int
+
+	move	r1,r18
+	shlq	#5,r18
+	add	r28,r18			; r18 = &SCAN_TABLE[y]
+
+	; Update Left edge if px < xL
+	load	(r18),r0
+	cmp	r0,r12
+	jr	pl,.we_chkR
+	nop
+	move	r18,r0
+	store	r12,(r0)		; xL
+	addq	#4,r0
+	store	r5,(r0)			; uzL
+	addq	#4,r0
+	store	r7,(r0)			; vzL
+	addq	#4,r0
+	store	r13,(r0)		; wL
+
+.we_chkR:
+	; Update Right edge if px > xR
+	addq	#16,r18
+	load	(r18),r0
+	cmp	r12,r0			; xR - px < 0 means px > xR!
+	jr	pl,.we_step
+	nop
+	move	r18,r0
+	store	r12,(r0)		; xR
+	addq	#4,r0
+	store	r5,(r0)			; uzR
+	addq	#4,r0
+	store	r7,(r0)			; vzR
+	addq	#4,r0
+	store	r13,(r0)		; wR
+
+.we_step:
+	add	r4,r3			; x_cur += dx
+	add	r6,r5			; uz_cur += duz
+	add	r8,r7			; vz_cur += dvz
+	add	r10,r9			; w_cur += dw
+	addq	#1,r1
+	cmp	r2,r1
+	jump	ne,(r27)
+	nop
+	jump	(r26)
+	nop
+
+; =============================================================================
+; BlitSpan3D — Kick Hardware Blitter Textured Span on scanline r15 (y)
+; Inputs: r1=x0, r2=x1, r3=u0(16.16), r4=v0(16.16), r6=u1(16.16), r7=v1(16.16)
+; Return: r26. Preserves: r5, r11, r12, r14, r15, r20, r22, r23, r25, r28..r31
+; =============================================================================
+BlitSpan3D:
+	move	r2,r8
+	sub	r1,r8			; r8 = len = x1 - x0
+	cmpq	#1,r8
+	jump	mi,(r26)		; len <= 0 -> skip
+	nop
+
+	; du = signed(u1 - u0) / len
+	move	r6,r18
+	sub	r3,r18
+	move	r8,r19
+	movei	#.bs_du,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.bs_du:
+	move	r18,r17			; r17 = du (16.16)
+
+	; dv = signed(v1 - v0) / len
+	move	r7,r18
+	sub	r4,r18
+	movei	#.bs_dv,r27
+	movei	#SDiv3D,r0
+	jump	(r0)
+	nop
+.bs_dv:
+	; r18 = dv (16.16)
+
+	; Clip left edge x0 < 0
+	cmpq	#0,r1
+	jr	pl,.bs_clipR
+	nop
+.bs_cL:
+	add	r17,r3
+	add	r18,r4
+	addq	#1,r1
+	subq	#1,r8
+	cmpq	#0,r8
+	jump	eq,(r26)
+	nop
+	cmpq	#0,r1
+	jr	mi,.bs_cL
+	nop
+
+.bs_clipR:
+	; Clip right edge x0 >= 320 or x0 + len > 320
+	movei	#320,r0
+	cmp	r0,r1
+	jump	pl,(r26)
+	nop
+	move	r1,r9
+	add	r8,r9
+	cmp	r0,r9
+	jr	mi,.bs_pack
+	nop
+	move	r0,r8
+	sub	r1,r8			; len = 320 - x0
+	cmpq	#1,r8
+	jump	mi,(r26)
+	nop
+
+.bs_pack:
+	; Clamp u0, v0 >= 0 (rounding safety)
+	cmpq	#0,r3
+	jr	pl,.bs_uok
+	nop
+	moveq	#0,r3
+.bs_uok:
+	cmpq	#0,r4
+	jr	pl,.bs_vok
+	nop
+	moveq	#0,r4
+.bs_vok:
+	; Pack A1_PIXEL = (int(v0) << 16) | int(u0)  -> r9
+	move	r4,r9
+	shrq	#16,r9
+	shlq	#16,r9
+	move	r3,r0
+	shrq	#16,r0
+	or	r0,r9
+
+	; Pack A1_FPIXEL = (frac(v0) << 16) | frac(u0) -> r10
+	move	r4,r10
+	shlq	#16,r10
+	move	r3,r0
+	and	r31,r0
+	or	r0,r10
+
+	; Pack A1_INC = (int(dv) << 16) | (int(du) & $FFFF) -> r13
+	move	r18,r13
+	shrq	#16,r13
+	shlq	#16,r13
+	move	r17,r0
+	shrq	#16,r0
+	or	r0,r13
+
+	; Pack A1_FINC = (frac(dv) << 16) | frac(du) -> r21
+	move	r18,r21
+	shlq	#16,r21
+	move	r17,r0
+	and	r31,r0
+	or	r0,r21
+
+	; Pack A2_PIXEL = (y << 16) | x0 -> r24, B_COUNT = (1 << 16) | len -> r19
+	move	r15,r24
+	shlq	#16,r24
+	or	r1,r24
+	movei	#$00010000,r19
+	or	r8,r19
+
+	; Wait for Blitter idle, then write span regs & launch!
+.bs_wait:
+	nop
+	nop
+	nop
+	load	(r29),r0
+	btst	#0,r0
+	jr	eq,.bs_wait
+	nop
+
+	movei	#A1_PIXEL,r0
+	store	r9,(r0)
+	movei	#A1_FPIXEL,r0
+	store	r10,(r0)
+	movei	#A1_INC,r0
+	store	r13,(r0)
+	movei	#A1_FINC,r0
+	store	r21,(r0)
+	movei	#A2_PIXEL,r0
+	store	r24,(r0)
+	movei	#B_COUNT,r0
+	store	r19,(r0)
+	store	r30,(r29)		; Launch Blitter span!
+	jump	(r26)
+	nop
+
+; =============================================================================
 ; STAGE 5: Signal Frame Complete & Halt Tom GPU Cleanly
 ; =============================================================================
+Stage5_Done:
 	moveq	#1,r0
 	store	r0,(r14+GCMD_DONE/4)
 	moveq	#0,r0

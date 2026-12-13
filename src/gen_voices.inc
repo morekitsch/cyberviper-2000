@@ -11,6 +11,7 @@ VoiceTable::
 	dc.l	vox_zone_pcm, 12352	; ID 4: Zone shift.
 	dc.l	vox_overdrive_pcm, 11592	; ID 5: Overdrive.
 	dc.l	vox_meltdown_pcm, 16192	; ID 6: System meltdown.
+	dc.l	vox_spacewarp_pcm, 11360	; ID 7: Spacewarp!
 
 	.phrase
 vox_jackin_pcm:
@@ -35,4 +36,8 @@ vox_overdrive_pcm:
 	.phrase
 vox_meltdown_pcm:
 	.incbin	"assets/voices/vox_meltdown.pcm"
+
+	.phrase
+vox_spacewarp_pcm:
+	.incbin	"assets/voices/vox_spacewarp.pcm"
 

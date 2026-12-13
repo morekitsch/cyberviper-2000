@@ -55,6 +55,10 @@ Start::
 	bsr	Game_Init
 	bsr	Hud_Init
 
+	; Snapshot DSP heartbeat right before enabling VI so servo locks immediately!
+	move.l	DSP_CMD+DCMD_ALIVE,dsp_prev_alive
+	move.w	#1,dsp_servo_armed
+
 	; Install VBL ISR at Level 0 ($000100) and enable Video Interrupt
 	move.l	#VBL_ISR,LEVEL0
 	move.w	vbl_vi_line,VI
@@ -136,14 +140,30 @@ VBL_ISR:
 	addq.w	#1,vbl_flag
 	addq.l	#1,frame_counter
 
-	; --- Exact 60/50 Hz VBL Closed-Loop Sample Rate Servo (runs every 16 VBLs!) ---
+	; --- Smooth 2-second startup fade-in (silent first ~0.6s while servo locks!) ---
 	move.l	frame_counter,d0
-	and.l	#$0F,d0
+	cmp.l	#36,d0
+	ble.s	.chk_servo
+	lea	DSP_CMD,a1
+	move.l	DCMD_VOL(a1),d1
+	cmp.l	#256,d1
+	bge.s	.chk_servo
+	addq.l	#3,d1			; 0 -> 256 over ~85 VBLs (~1.4s fade -> full @ ~2.0s!)
+	cmp.l	#256,d1
+	ble.s	.vol_ok
+	move.l	#256,d1
+.vol_ok:
+	move.l	d1,DCMD_VOL(a1)
+
+.chk_servo:
+	; --- Exact 60/50 Hz VBL Closed-Loop Sample Rate Servo (runs every 32 VBLs!) ---
+	move.l	frame_counter,d0
+	and.l	#$1F,d0
 	bne.s	.vbl_done
 	lea	DSP_CMD,a1
 	move.l	DCMD_ALIVE(a1),d1
 	move.l	d1,d2
-	sub.l	dsp_prev_alive,d2	; d2 = 64-sample blocks in exact 16 VBLs
+	sub.l	dsp_prev_alive,d2	; d2 = 64-sample blocks in exact 32 VBLs
 	move.l	d1,dsp_prev_alive
 	tst.w	dsp_servo_armed
 	bne.s	.do_servo
@@ -152,14 +172,28 @@ VBL_ISR:
 .do_servo:
 	move.l	dsp_target_blks,d3	; 87 (NTSC 60Hz) or 104 (PAL 50Hz) -> 20,774 Hz
 	sub.l	d3,d2			; err = actual - target (+ = too fast, - = too slow)
+	; +/-1 block deadband eliminates steady-state quantization wobble!
+	cmp.l	#1,d2
+	ble.s	.chk_neg
+	cmp.l	#6,d2			; Large error -> full step; small -> gentle 0.5x
+	bge.s	.apply_err
+	asr.l	#1,d2
+	bra.s	.apply_err
+.chk_neg:
+	cmp.l	#-1,d2
+	bge.s	.vbl_done
+	cmp.l	#-6,d2
+	ble.s	.apply_err
+	asr.l	#1,d2
+.apply_err:
 	move.l	DCMD_PACE(a1),d0
-	add.l	d2,d0			; Smooth 1x proportional trim
+	add.l	d2,d0
 	cmp.l	#140,d0
 	bge.s	.p_hi
 	move.l	#140,d0
-.p_hi:	cmp.l	#280,d0
+.p_hi:	cmp.l	#300,d0
 	ble.s	.p_set
-	move.l	#280,d0
+	move.l	#300,d0
 .p_set:	move.l	d0,DCMD_PACE(a1)
 
 .vbl_done:
@@ -172,36 +206,49 @@ VBL_ISR:
 ; SwapBuffers — Flip display_fb / render_fb and patch OP template DATA pointer
 ; =============================================================================
 SwapBuffers:
-	; Current render_fb becomes newly displayed FB; old display_fb becomes next render target
-	; Wait: for feedback (dst = warp(src)), src_fb = displayed FB, dst_fb = backbuffer!
+	; Flip 2D simulation buffers (src = just-finished 2D frame, dst = next 2D backbuffer)
 	move.l	display_fb,d0
 	move.l	render_fb,d1
 	move.l	d1,display_fb
 	move.l	d0,render_fb
 
+	; Flip 3D output buffers (fb3d_disp = just-finished 3D frame, fb3d_ren = next 3D target)
+	move.l	fb3d_disp,d2
+	move.l	fb3d_ren,d3
+	move.l	d3,fb3d_disp
+	move.l	d2,fb3d_ren
+
+	; If the finished GPU frame rendered the 3D plane, present fb3d_disp; else present 2D display_fb!
+	tst.w	last_gpu_3d
+	beq.s	.show_2d
+	move.l	d3,d1			; Present 3D warped framebuffer
+.show_2d:
 	; Patch Bitmap Object 0 DATA field in OP_TEMPLATE (offset +16 after 2 branch objs)
-	; Phrase 1 high longword bits 31..11 = dataAddr[23..3] (i.e. dataAddr << 8)
-	; Wait: dataAddr is $040000 or $080000 -> bits 63..43 of Phrase 1 = bits 31..11 of long 0!
-	; Since $040000 << 8 = $04000000, $080000 << 8 = $08000000!
-	; Mask out old DATA bits ($FFFFF800) and OR in new (display_fb << 8).
+	; Mask out old DATA bits ($FFFFF800) and OR in new (presented_fb << 8).
 	lea	OP_TEMPLATE+16,a0
 	move.l	(a0),d2
 	and.l	#$000007FF,d2		; Preserve upper LINK bits (bits 10..0 of long 0)
-	lsl.l	#8,d1			; display_fb << 8 aligns bits 23..3 to bits 31..11
+	lsl.l	#8,d1			; fb << 8 aligns bits 23..3 to bits 31..11
 	or.l	d1,d2
 	move.l	d2,(a0)
 
-	; Update GPU_CMD src/dst pointers: src = displayed, dst = backbuffer
+	; Update GPU_CMD src/dst pointers: src = displayed 2D, dst = next 2D backbuffer
 	lea	GPU_CMD,a0
 	move.l	display_fb,GCMD_SRC_FB(a0)
 	move.l	render_fb,GCMD_DST_FB(a0)
 	move.l	frame_counter,GCMD_FRAME(a0)
+
+	; Update GPU_3D output target for next frame
+	move.l	fb3d_ren,GPU_3D+G3D_OUT_FB
 	rts
 
 ; =============================================================================
 ; LaunchGPUFrame — Start Tom GPU kernel at GPU_Entry in $F03000 SRAM
 ; =============================================================================
 LaunchGPUFrame:
+	; Remember whether this GPU pass will produce a 3D frame in fb3d_ren
+	move.l	GPU_3D+G3D_ACTIVE,d0
+	move.w	d0,last_gpu_3d
 	lea	GPU_CMD,a0
 	clr.l	GCMD_DONE(a0)
 	move.l	#GPU_Entry,G_PC
@@ -220,22 +267,31 @@ ClearMemory:
 	move.l	d1,(a0)+
 	dbra	d0,.clr_work
 
-	; Clear FB_A, FB_B, HUD_FB (each 153600 bytes = 38400 longs)
+	; Clear FB_A, FB_B, HUD_FB, FB_3D_A, FB_3D_B (each 153600 bytes = 38400 longs)
 	lea	FB_A,a0
 	bsr	ClearFB
 	lea	FB_B,a0
 	bsr	ClearFB
 	lea	HUD_FB,a0
 	bsr	ClearFB
+	lea	FB_3D_A,a0
+	bsr	ClearFB
+	lea	FB_3D_B,a0
+	bsr	ClearFB
 
 	move.l	#FB_A,display_fb
 	move.l	#FB_B,render_fb
+	move.l	#FB_3D_A,fb3d_disp
+	move.l	#FB_3D_B,fb3d_ren
+	clr.w	last_gpu_3d
 	move.l	#OP_LIST_A,active_op_buf
 
-	; Initialize GPU_CMD framebuffer pointers BEFORE first LaunchGPUFrame!
+	; Initialize GPU_CMD & GPU_3D framebuffer pointers BEFORE first LaunchGPUFrame!
 	lea	GPU_CMD,a0
 	move.l	#FB_A,GCMD_SRC_FB(a0)
 	move.l	#FB_B,GCMD_DST_FB(a0)
+	move.l	#FB_3D_B,GPU_3D+G3D_OUT_FB
+	clr.l	GPU_3D+G3D_ACTIVE
 	rts
 
 ClearFB:
@@ -259,7 +315,7 @@ InitVideo:
 	move.w	#NTSC_WIDTH,d1
 	move.w	#NTSC_HMID,d2
 	move.w	#NTSC_VMID,d3
-	move.l	#87,dsp_target_blks	; 20,774 Hz * (16/60) / 64 = 86.56 blocks
+	move.l	#87,dsp_target_blks	; 20,774 Hz * (32/60) / 128 = 86.56 blocks
 	bra.s	.set_timing
 
 .is_pal:
@@ -267,7 +323,7 @@ InitVideo:
 	move.w	#PAL_WIDTH,d1
 	move.w	#PAL_HMID,d2
 	move.w	#PAL_VMID,d3
-	move.l	#104,dsp_target_blks	; 20,774 Hz * (16/50) / 64 = 103.87 blocks
+	move.l	#104,dsp_target_blks	; 20,774 Hz * (32/50) / 128 = 103.87 blocks
 
 .set_timing:
 	; HDE = ((width >> 1) - 1) | $400
@@ -491,8 +547,17 @@ LoadAndStartDSP:
 	move.l	(a0)+,(a1)+
 	dbra	d0,.loop
 
+	; Zero DRAM mailbox (DSP_CMD @ $041040)
+	lea	DSP_CMD,a1
+	moveq	#15,d0
+	moveq	#0,d1
+.clr_mb:
+	move.l	d1,(a1)+
+	dbra	d0,.clr_mb
+
 	; Initialize Jerry I2S DAC (standard Jaguar SCLK=$13, SMODE=$15)
-	move.l	#218,DSP_CMD+DCMD_PACE	; Calibrated for 20,774 Hz (fine-tuned by VBL ISR servo!)
+	move.l	#204,DSP_CMD+DCMD_PACE	; Centered for exact 20,774 Hz; fades in after servo locks!
+	clr.l	DSP_CMD+DCMD_VOL	; Start muted -> smooth 5s fade-in hides startup lock
 	clr.l	dsp_prev_alive
 	clr.w	dsp_servo_armed
 	move.l	#$13,SCLK
@@ -518,6 +583,9 @@ vbl_vi_line::	ds.w	1
 frame_counter::	ds.l	1
 display_fb::	ds.l	1
 render_fb::	ds.l	1
+fb3d_disp:	ds.l	1
+fb3d_ren:	ds.l	1
+last_gpu_3d:	ds.w	1
 active_op_buf::	ds.l	1
 dsp_prev_alive:	ds.l	1
 dsp_target_blks: ds.l	1

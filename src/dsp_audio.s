@@ -42,6 +42,7 @@ DS_SFX_SLIDE    EQU     20              ; +80: SFX pitch slide per sample
 DS_SFX_ENV      EQU     21              ; +84: SFX amplitude envelope
 DS_SFX_DEC      EQU     22              ; +88: SFX decay shift
 DS_SFX_PRIO     EQU     23              ; +92: >0 while game SFX active
+DS_VOL          EQU     24              ; +96: Master volume fade-in (0..256)
 
 	.data
 	.phrase
@@ -62,9 +63,9 @@ DSP_Entry::
 	movei	#DSP_STATE,r14
 	movei	#DSP_CMD,r15
 
-	; Zero DSP state block (24 longs at $F1BC00)
+	; Zero DSP state block (25 longs at $F1BC00)
 	move	r14,r0
-	moveq	#24,r1
+	moveq	#25,r1
 	moveq	#0,r2
 .clr_st:
 	store	r2,(r0)
@@ -105,13 +106,13 @@ DSP_Entry::
 	moveq	#0,r28			; r28 = vox_word (cached 16-bit DRAM word)
 	moveq	#0,r29			; r29 = vox_prev (signed 8-bit)
 	moveq	#0,r30			; r30 = vox_curr (signed 8-bit)
-	movei	#218,r31		; r31 = cached DCMD_PACE (VBL ISR servo -> 20,774 Hz)
+	movei	#204,r31		; r31 = cached DCMD_PACE (VBL ISR servo -> 20,774 Hz)
 
 ; =============================================================================
 ; DSP_MainLoop — Runs Continuously at Exact 20,774 Hz
 ; =============================================================================
 DSP_MainLoop:
-	; --- 1. Poll 68000 Mailbox (DSP_CMD) every 64 samples (~325 Hz) ---
+	; --- 1. Poll 68000 Mailbox (DSP_CMD) every 128 samples (~162 Hz, low DRAM traffic) ---
 	load	(r14),r0
 	subq	#1,r0
 	store	r0,(r14)
@@ -120,7 +121,7 @@ DSP_MainLoop:
 	jump	ne,(r1)
 	nop
 
-	movei	#64,r0
+	movei	#128,r0
 	store	r0,(r14)
 
 	load	(r15+DCMD_PLAYING/4),r1
@@ -129,6 +130,8 @@ DSP_MainLoop:
 	store	r1,(r14+DS_INTENSITY)
 	load	(r15+DCMD_MUTE/4),r1
 	store	r1,(r14+DS_MUTE)
+	load	(r15+DCMD_VOL/4),r1
+	store	r1,(r14+DS_VOL)
 	load	(r15+DCMD_PACE/4),r31
 
 	load	(r15+DCMD_ALIVE/4),r1
@@ -671,6 +674,13 @@ DSP_MainLoop:
 	add	r12,r11
 	add	r2,r11			; Right: Kick + Bass + Voice + Hats + Pings/Arp
 	sat16s	r11
+
+	; Apply smooth master fade-in volume (0..256) so startup servo lock is 100% seamless
+	load	(r14+DS_VOL),r0
+	imult	r0,r10
+	sharq	#8,r10
+	imult	r0,r11
+	sharq	#8,r11
 
 .write_dac:
 	store	r10,(r20)		; LTXD
