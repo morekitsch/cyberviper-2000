@@ -1,0 +1,17 @@
+# Build artifacts (regenerated via `make`)
+build/
+src/gen_tables.inc
+*.o
+*.cof
+*.lst
+
+# Local toolchain & emulator binaries (installed via `make tools` / `make emu`)
+tools/
+
+# Local captures / screenshots
+screenashots/
+
+# Python / OS clutter
+__pycache__/
+*.pyc
+.DS_Store
