@@ -137,6 +137,7 @@ DCMD_ALIVE      EQU     28              ; .l Heartbeat counter incremented by DS
 DCMD_VOX_PTR    EQU     32              ; .l PCM sample start address in DRAM
 DCMD_VOX_LEN    EQU     36              ; .l PCM sample byte length (nonzero triggers playback)
 DCMD_PACE       EQU     40              ; .l Auto-calibrated DSP wait count (VBL servo -> 20,774 Hz)
+DCMD_VOL        EQU     44              ; .l Master volume fade-in (0..256, 256=100%)
 
 ; --- Semi-Robotic Female Voice Sample IDs (VoiceTable indices) ---
 VOX_NONE        EQU     0
@@ -146,6 +147,7 @@ VOX_COMBO       EQU     3               ; "Hyper combo."
 VOX_ZONE        EQU     4               ; "Zone shift."
 VOX_OVERDRIVE   EQU     5               ; "Overdrive."
 VOX_MELTDOWN    EQU     6               ; "System meltdown."
+VOX_SPACEWARP   EQU     7               ; "Spacewarp!"
 
 ; --- SFX IDs ---
 SFX_NONE        EQU     0

@@ -38,6 +38,7 @@ CLIPS = [
     ("vox_zone",      "Zone shift."),
     ("vox_overdrive", "Overdrive."),
     ("vox_meltdown",  "System meltdown."),
+    ("vox_spacewarp", "Spacewarp!"),
 ]
 
 

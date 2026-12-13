@@ -55,6 +55,10 @@ Start::
 	bsr	Game_Init
 	bsr	Hud_Init
 
+	; Snapshot DSP heartbeat right before enabling VI so servo locks immediately!
+	move.l	DSP_CMD+DCMD_ALIVE,dsp_prev_alive
+	move.w	#1,dsp_servo_armed
+
 	; Install VBL ISR at Level 0 ($000100) and enable Video Interrupt
 	move.l	#VBL_ISR,LEVEL0
 	move.w	vbl_vi_line,VI
@@ -136,6 +140,22 @@ VBL_ISR:
 	addq.w	#1,vbl_flag
 	addq.l	#1,frame_counter
 
+	; --- Smooth 2-second startup fade-in (silent first ~0.6s while servo locks!) ---
+	move.l	frame_counter,d0
+	cmp.l	#36,d0
+	ble.s	.chk_servo
+	lea	DSP_CMD,a1
+	move.l	DCMD_VOL(a1),d1
+	cmp.l	#256,d1
+	bge.s	.chk_servo
+	addq.l	#3,d1			; 0 -> 256 over ~85 VBLs (~1.4s fade -> full @ ~2.0s!)
+	cmp.l	#256,d1
+	ble.s	.vol_ok
+	move.l	#256,d1
+.vol_ok:
+	move.l	d1,DCMD_VOL(a1)
+
+.chk_servo:
 	; --- Exact 60/50 Hz VBL Closed-Loop Sample Rate Servo (runs every 32 VBLs!) ---
 	move.l	frame_counter,d0
 	and.l	#$1F,d0
@@ -150,17 +170,21 @@ VBL_ISR:
 	move.w	#1,dsp_servo_armed
 	bra.s	.vbl_done
 .do_servo:
-	move.l	dsp_target_blks,d3	; 173 (NTSC 60Hz) or 208 (PAL 50Hz) -> 20,774 Hz
+	move.l	dsp_target_blks,d3	; 87 (NTSC 60Hz) or 104 (PAL 50Hz) -> 20,774 Hz
 	sub.l	d3,d2			; err = actual - target (+ = too fast, - = too slow)
 	; +/-1 block deadband eliminates steady-state quantization wobble!
 	cmp.l	#1,d2
 	ble.s	.chk_neg
-	asr.l	#1,d2			; Gentle 0.5x damped correction
+	cmp.l	#6,d2			; Large error -> full step; small -> gentle 0.5x
+	bge.s	.apply_err
+	asr.l	#1,d2
 	bra.s	.apply_err
 .chk_neg:
 	cmp.l	#-1,d2
 	bge.s	.vbl_done
-	asr.l	#1,d2			; Gentle 0.5x damped correction
+	cmp.l	#-6,d2
+	ble.s	.apply_err
+	asr.l	#1,d2
 .apply_err:
 	move.l	DCMD_PACE(a1),d0
 	add.l	d2,d0
@@ -532,7 +556,8 @@ LoadAndStartDSP:
 	dbra	d0,.clr_mb
 
 	; Initialize Jerry I2S DAC (standard Jaguar SCLK=$13, SMODE=$15)
-	move.l	#218,DSP_CMD+DCMD_PACE	; Calibrated for 20,774 Hz (locked by 32-VBL deadband servo!)
+	move.l	#204,DSP_CMD+DCMD_PACE	; Centered for exact 20,774 Hz; fades in after servo locks!
+	clr.l	DSP_CMD+DCMD_VOL	; Start muted -> smooth 5s fade-in hides startup lock
 	clr.l	dsp_prev_alive
 	clr.w	dsp_servo_armed
 	move.l	#$13,SCLK

@@ -29,6 +29,9 @@ Game_Init::
 	move.w	#1,combo_mult
 	clr.w	combo_timer
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
+	clr.w	spacewarp_cd
+	clr.w	spacewarp_unlocked
 	clr.w	mute_state
 	clr.w	preview_3d
 	clr.w	plane_tilt
@@ -57,6 +60,8 @@ EnterTitleState:
 	move.w	#STATE_TITLE,game_state
 	move.w	#1,hud_dirty
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
+	clr.w	spacewarp_unlocked
 	clr.w	ripple_r
 	clr.w	ripple_w
 	clr.w	ripple_speed
@@ -101,6 +106,9 @@ Game_StartNew:
 	move.w	#1,combo_mult
 	clr.w	combo_timer
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
+	clr.w	spacewarp_unlocked
+	clr.w	spacewarp_cd
 	clr.w	foods_eaten
 	move.w	#-1,bonus_x
 	move.w	#-1,bonus_y
@@ -133,8 +141,9 @@ Game_StartNew:
 
 	bsr	SpawnFood
 
-	; Start driving rave beat & vocal "Jack in." on Jerry DSP!
+	; Start driving rave beat & vocal "Jack in." on Jerry DSP! (Full volume immediately!)
 	lea	DSP_CMD,a0
+	move.l	#256,DCMD_VOL(a0)
 	move.l	#1,DCMD_PLAYING(a0)
 	clr.l	DCMD_INTENSITY(a0)
 	move.l	#SFX_OVERDRIVE,DCMD_SFX_ID(a0)
@@ -190,13 +199,21 @@ Game_Update::
 	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
 	move.w	#1,hud_dirty
 
-	; --- Global Key: Keypad 9 toggles 3D Overdrive Plane Preview ---
+	; --- Global Key: Keypad 9 toggles 3D SPACEWARP Preview ---
 .chk_3d:
 	move.l	joy_pressed,d0
 	btst	#JOY_9,d0
 	beq.s	.dispatch
 	eor.w	#1,preview_3d
+	tst.w	preview_3d
+	beq.s	.d3_off
+	move.l	#SFX_OVERDRIVE,DSP_CMD+DCMD_SFX_ID
+	moveq	#VOX_SPACEWARP,d0	; "Spacewarp!"
+	bsr	TriggerVoice
+	bra.s	.d3_hud
+.d3_off:
 	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
+.d3_hud:
 	move.w	#1,hud_dirty
 
 .dispatch:
@@ -408,7 +425,7 @@ UpdatePlaying:
 
 .chk_fever:
 	tst.w	fever_timer
-	beq.s	.chk_bonus
+	beq.s	.chk_spacewarp
 	subq.w	#1,fever_timer
 	; During Overdrive/Turbo, fire pulsing shockwaves every 32 frames!
 	move.w	fever_timer,d0
@@ -429,7 +446,62 @@ UpdatePlaying:
 	bsr	TriggerRipple
 .fev_end_chk:
 	tst.w	fever_timer
-	bne.s	.chk_bonus
+	bne	.chk_bonus
+	move.w	#1,hud_dirty
+
+	; --- Random 3D SPACEWARP Event (separate from fast Overdrive!) ---
+.chk_spacewarp:
+	tst.w	spacewarp_timer
+	beq.s	.sw_wait
+	subq.w	#1,spacewarp_timer
+	bne	.chk_bonus
+	; Spacewarp finished -> roll next frequent random cooldown (6..10.25s = 360..615 frames!)
+	bsr	RandByte
+	and.w	#$FF,d0
+	add.w	#360,d0
+	move.w	d0,spacewarp_cd
+	move.w	#1,hud_dirty
+	bra	.chk_bonus
+
+.sw_wait:
+	; Only trigger Spacewarp after reaching 3x combo+ (and never during fast Overdrive)
+	tst.w	spacewarp_unlocked
+	beq	.chk_bonus
+	tst.w	fever_timer
+	bne	.chk_bonus
+	tst.w	preview_3d
+	bne	.chk_bonus
+	tst.w	spacewarp_cd
+	beq.s	.sw_trig
+	subq.w	#1,spacewarp_cd
+	bne	.chk_bonus
+.sw_trig:
+	; LAUNCH RANDOM 3D SPACEWARP! (~8 sec bullet-time orbital warp + "Spacewarp!" vocal)
+	move.w	#240,spacewarp_timer
+	move.l	#SFX_OVERDRIVE,DSP_CMD+DCMD_SFX_ID
+	moveq	#VOX_SPACEWARP,d0	; "Spacewarp!"
+	bsr	TriggerVoice
+	; Cosmic cyan shockwave + star burst from snake head
+	lea	SNAKE_RING,a0
+	move.w	snake_head,d0
+	add.w	d0,d0
+	moveq	#0,d1
+	moveq	#0,d2
+	move.b	0(a0,d0.w),d1
+	move.b	1(a0,d0.w),d2
+	movem.w	d1-d2,-(a7)
+	move.w	d1,d0
+	move.w	d2,d1
+	move.w	#64,d2
+	move.w	#$08,d3			; Electric cyan burst
+	bsr	RequestBurst
+	movem.w	(a7)+,d1-d2
+	move.w	d1,d0
+	move.w	d2,d1
+	move.w	#28,d2
+	moveq	#8,d3
+	move.w	#380,ripple_max
+	bsr	TriggerRipple
 	move.w	#1,hud_dirty
 
 .chk_bonus:
@@ -460,10 +532,18 @@ UpdatePlaying:
 .m_set:
 	move.l	d0,DSP_CMD+DCMD_INTENSITY
 
-	; --- Step Timer ---
+	; --- Step Timer (Overdrive is ALWAYS a fast turbo rush: step_delay - 2, min 2!) ---
 	subq.w	#1,step_timer
 	bgt	.sync_done
-	move.w	step_delay,step_timer
+	move.w	step_delay,d0
+	tst.w	fever_timer
+	beq.s	.st_reload
+	subq.w	#2,d0
+	cmp.w	#2,d0
+	bge.s	.st_reload
+	moveq	#2,d0
+.st_reload:
+	move.w	d0,step_timer
 
 	; Pop next buffered turn if available
 	bsr	Input_PopDir
@@ -592,6 +672,14 @@ UpdatePlaying:
 	addq.w	#1,combo_mult
 .cb_max:
 	move.w	#210,combo_timer
+	; Reaching 3x combo unlocks Spacewarp and queues the first warp ~1s later!
+	tst.w	spacewarp_unlocked
+	bne.s	.sw_ul_ok
+	cmp.w	#3,combo_mult
+	blt.s	.sw_ul_ok
+	move.w	#1,spacewarp_unlocked
+	move.w	#60,spacewarp_cd	; ~1.0s after hitting 3x -> "Spacewarp!" launches!
+.sw_ul_ok:
 
 	; Escalate speed smoothly as foods_eaten rises (6 -> 3 frames/step at 60 FPS)
 	move.w	foods_eaten,d0
@@ -667,11 +755,12 @@ UpdatePlaying:
 	cmp.w	bonus_y,d2
 	bne	.sync_done
 
-	; Collected OVERDRIVE ORB!
+	; Collected OVERDRIVE ORB! (Cancels Spacewarp so Overdrive is always blazing fast!)
 	move.w	#-1,bonus_x
 	move.w	#-1,bonus_y
 	clr.w	bonus_timer
-	move.w	#300,fever_timer	; 5 seconds of HYPER OVERDRIVE!
+	clr.w	spacewarp_timer
+	move.w	#300,fever_timer	; 5 seconds of FAST HYPER OVERDRIVE!
 	move.w	#FX_HYPER_WARP,fx_zone
 
 	move.w	#100,d0
@@ -713,6 +802,7 @@ TriggerCrash:
 	move.w	#STATE_MELT_OVER,game_state
 	move.w	#35,melt_lock_timer
 	clr.w	fever_timer
+	clr.w	spacewarp_timer
 	move.w	#1,hud_dirty
 
 	; Massive 128-particle offscreen supernova + giant crash ripple!
@@ -1148,7 +1238,7 @@ Update3DPlane:
 	clr.w	preview_3d		; Melt-O-Vision always drips flat cleanly
 	bra.s	.ease_tilt
 .chk_act:
-	tst.w	fever_timer
+	tst.w	spacewarp_timer
 	bne.s	.want_3d
 	tst.w	preview_3d
 	beq.s	.ease_tilt
@@ -1451,6 +1541,9 @@ hi_score::		ds.l	1
 combo_mult::		ds.w	1
 combo_timer:		ds.w	1
 fever_timer::		ds.w	1
+spacewarp_timer::	ds.w	1
+spacewarp_cd:		ds.w	1
+spacewarp_unlocked:	ds.w	1
 foods_eaten:		ds.w	1
 snake_head:		ds.w	1
 snake_len:		ds.w	1
