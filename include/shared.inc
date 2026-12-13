@@ -26,14 +26,18 @@ OP_TEMPLATE     EQU     $040200         ; Clean OP List Template (copied each VB
 
 SHARED_BASE     EQU     $041000         ; Shared Multi-Processor Mailboxes & Pools
 GPU_CMD         EQU     $041000         ; 68000 -> Tom GPU Command Block (64 bytes)
-DSP_CMD         EQU     $041040         ; 68000 <-> Jerry DSP Mailbox (64 bytes)
+DSP_CMD         EQU     $041040         ; 68000 <-> Jerry DSP Mailbox in DRAM (64 bytes)
 GPU_EXT         EQU     $041080         ; Extended GPU Chaos/Shockwave Block (32 bytes)
+GPU_3D          EQU     $0410A0         ; 68000 -> Tom GPU 3D Overdrive Plane Block (96 bytes)
 SNAKE_RING      EQU     $042000         ; 512 x 2 bytes (x.b, y.b) = 1024 bytes
 PARTICLE_POOL   EQU     $043000         ; 128 x 16 bytes = 2048 bytes
+SCAN_TABLE      EQU     $044000         ; 240 x 32-byte 3D perspective scanline edge table
 
 FB_A            EQU     $060000         ; Framebuffer A (320x240 CRY16 = $25800)
 FB_B            EQU     $0A0000         ; Framebuffer B (320x240 CRY16 = $25800)
 HUD_FB          EQU     $0E0000         ; Transparent HUD Overlay (320x240 CRY16)
+FB_3D_A         EQU     $120000         ; 3D Warped Output Buffer A (320x240 CRY16)
+FB_3D_B         EQU     $160000         ; 3D Warped Output Buffer B (320x240 CRY16)
 
 ; --- Game States ---
 STATE_TITLE     EQU     0
@@ -108,6 +112,18 @@ GEXT_RIPPLE_XY  EQU     4               ; .l (cx << 16) | cy center of shockwave
 GEXT_RIPPLE_W   EQU     8               ; .l Ring thickness (14..32 based on combo/overdrive)
 GEXT_RIPPLE_COL EQU     12              ; .l Hue twist offset for shockwave ripple
 GEXT_COMBO      EQU     16              ; .l Current combo multiplier (1..8, drives chaos!)
+
+; --- GPU_3D Block Offsets ($0410A0, all 32-bit aligned for RISC) ---
+G3D_ACTIVE      EQU     0               ; .l 0 = flat 2D, 1 = render 3D tilted plane
+G3D_OUT_FB      EQU     4               ; .l Output 3D framebuffer (FB_3D_A or FB_3D_B)
+G3D_TILT        EQU     8               ; .l Smooth tilt factor (0..256)
+G3D_STAR_Z      EQU     12              ; .l Hyperspace starfield Z phase
+; Projected 3D plane vertices V0(TL), V1(TR), V2(BR), V3(BL): 4 longs each:
+;   +0: sx (signed int), +4: sy (signed int), +8: w (2^22 / Z_3d), +12: (u<<16)|v
+G3D_V0          EQU     16
+G3D_V1          EQU     32
+G3D_V2          EQU     48
+G3D_V3          EQU     64
 
 ; --- DSP_CMD Block Offsets ($021040, all 32-bit aligned for RISC) ---
 DCMD_SFX_ID     EQU     0               ; .l SFX trigger (1=turn, 2=eat, 3=overdrive, 4=crash)

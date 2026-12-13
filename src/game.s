@@ -13,6 +13,7 @@
 	.extern Input_PopDir
 	.extern hud_dirty
 	.extern VoiceTable
+	.extern SinTab
 
 	.text
 
@@ -29,6 +30,14 @@ Game_Init::
 	clr.w	combo_timer
 	clr.w	fever_timer
 	clr.w	mute_state
+	clr.w	preview_3d
+	clr.w	plane_tilt
+	clr.w	orbit_phase
+	clr.w	bank_x
+	clr.w	bank_y
+	clr.l	star_z
+	clr.l	GPU_3D+G3D_ACTIVE
+	clr.l	GPU_3D+G3D_TILT
 
 	; Initialize DSP mailbox (chill title acid groove)
 	lea	DSP_CMD,a0
@@ -174,22 +183,43 @@ Game_Update::
 	btst	#JOY_HASH,d0
 	bne.s	.do_fx
 	btst	#JOY_C,d0
-	beq.s	.dispatch
+	beq.s	.chk_3d
 .do_fx:
 	addq.w	#1,fx_zone
 	and.w	#3,fx_zone
 	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
 	move.w	#1,hud_dirty
 
+	; --- Global Key: Keypad 9 toggles 3D Overdrive Plane Preview ---
+.chk_3d:
+	move.l	joy_pressed,d0
+	btst	#JOY_9,d0
+	beq.s	.dispatch
+	eor.w	#1,preview_3d
+	move.l	#SFX_TURN,DSP_CMD+DCMD_SFX_ID
+	move.w	#1,hud_dirty
+
 .dispatch:
 	move.w	game_state,d0
 	cmp.w	#STATE_TITLE,d0
-	beq	UpdateTitle
+	bne.s	.d_play
+	bsr	UpdateTitle
+	bra.s	.post_upd
+.d_play:
 	cmp.w	#STATE_PLAYING,d0
-	beq	UpdatePlaying
+	bne.s	.d_pause
+	bsr	UpdatePlaying
+	bra.s	.post_upd
+.d_pause:
 	cmp.w	#STATE_PAUSED,d0
-	beq	UpdatePaused
-	bra	UpdateMeltOver
+	bne.s	.d_melt
+	bsr	UpdatePaused
+	bra.s	.post_upd
+.d_melt:
+	bsr	UpdateMeltOver
+.post_upd:
+	bsr	Update3DPlane
+	rts
 
 ; =============================================================================
 ; UpdateTitle — Animated attract snake + mode toggle + start trigger
@@ -1104,6 +1134,310 @@ RandByte:
 	rts
 
 ; =============================================================================
+; Update3DPlane — Smooth 3-Axis Orbital Pivot & Perspective Projection for
+;                 Overdrive (fever_timer > 0) or Keypad [9] 3D Preview
+; Writes 4 projected corners (sx, sy, w=2^22/Z, uv) into GPU_3D ($0410A0)
+; =============================================================================
+Update3DPlane:
+	movem.l	d0-d7/a0-a3,-(a7)
+
+	; Determine target tilt (0 = flat 2D, 256 = full 3D orbital pivot)
+	moveq	#0,d1
+	cmp.w	#STATE_MELT_OVER,game_state
+	bne.s	.chk_act
+	clr.w	preview_3d		; Melt-O-Vision always drips flat cleanly
+	bra.s	.ease_tilt
+.chk_act:
+	tst.w	fever_timer
+	bne.s	.want_3d
+	tst.w	preview_3d
+	beq.s	.ease_tilt
+.want_3d:
+	move.w	#256,d1
+
+.ease_tilt:
+	move.w	plane_tilt,d0
+	cmp.w	d1,d0
+	beq.s	.tilt_ok
+	blt.s	.tilt_up
+	subq.w	#8,d0
+	bpl.s	.tilt_st
+	moveq	#0,d0
+	bra.s	.tilt_st
+.tilt_up:
+	addq.w	#8,d0
+	cmp.w	#256,d0
+	ble.s	.tilt_st
+	move.w	#256,d0
+.tilt_st:
+	move.w	d0,plane_tilt
+.tilt_ok:
+	tst.w	d0
+	bne.s	.do_3d
+	; Completely flat -> skip 3D stage on Tom GPU!
+	clr.l	GPU_3D+G3D_ACTIVE
+	clr.l	GPU_3D+G3D_TILT
+	movem.l	(a7)+,d0-d7/a0-a3
+	rts
+
+.do_3d:
+	; Advance orbital phase & hyperspace stars (freeze when paused!)
+	cmp.w	#STATE_PAUSED,game_state
+	beq.s	.no_adv
+	addq.w	#1,orbit_phase
+	addq.l	#3,star_z
+
+	; Ease snake-reactive banking toward current snake heading
+	moveq	#0,d2			; target bank_x
+	moveq	#0,d3			; target bank_y
+	move.w	snake_dir,d4
+	cmp.w	#DIR_RIGHT,d4
+	bne.s	.bk_lt
+	move.w	#48,d2
+	bra.s	.bk_ease
+.bk_lt:	cmp.w	#DIR_LEFT,d4
+	bne.s	.bk_up
+	move.w	#-48,d2
+	bra.s	.bk_ease
+.bk_up:	cmp.w	#DIR_UP,d4
+	bne.s	.bk_dn
+	move.w	#32,d3
+	bra.s	.bk_ease
+.bk_dn:	move.w	#-32,d3
+.bk_ease:
+	move.w	bank_x,d4
+	cmp.w	d2,d4
+	beq.s	.bkx_ok
+	blt.s	.bkx_p
+	subq.w	#4,d4
+	bra.s	.bkx_ok
+.bkx_p:	addq.w	#4,d4
+.bkx_ok:
+	move.w	d4,bank_x
+
+	move.w	bank_y,d4
+	cmp.w	d3,d4
+	beq.s	.bky_ok
+	blt.s	.bky_p
+	subq.w	#4,d4
+	bra.s	.bky_ok
+.bky_p:	addq.w	#4,d4
+.bky_ok:
+	move.w	d4,bank_y
+
+.no_adv:
+	lea	SinTab,a2
+	lea	SinTab+128,a3		; CosTab = SinTab + 128 bytes (68k d8(An,Xn) max is +127!)
+	move.w	plane_tilt,d7		; d7.w = tilt (1..256)
+	move.w	orbit_phase,d6
+
+	; --- 1. Pitch angle rx (base ~28 deg + gentle bob + snake up/down lean) ---
+	move.w	d6,d0
+	add.w	d0,d0
+	and.w	#$FF,d0
+	add.w	d0,d0
+	move.w	0(a2,d0.w),d1		; -127..+127
+	asr.w	#5,d1			; -4..+3
+	add.w	#20,d1			; base pitch ~28 deg
+	move.w	bank_y,d2
+	asr.w	#3,d2			; -4..+4
+	add.w	d2,d1
+	muls	d7,d1
+	asr.l	#8,d1			; rx scaled by tilt/256
+	and.w	#$FF,d1
+	add.w	d1,d1
+	move.w	0(a2,d1.w),m_sx		; sin(rx)
+	move.w	0(a3,d1.w),m_cx		; cos(rx)
+
+	; --- 2. Yaw angle ry (smooth +/-25 deg orbital pivot in space) ---
+	move.w	d6,d0
+	move.w	d6,d1
+	lsr.w	#1,d1
+	add.w	d1,d0			; orbit_phase * 1.5
+	and.w	#$FF,d0
+	add.w	d0,d0
+	move.w	0(a2,d0.w),d1		; -127..+127
+	muls	#18,d1
+	asr.l	#7,d1			; -18..+18 (~ +/-25 deg)
+	muls	d7,d1
+	asr.l	#8,d1			; ry scaled by tilt/256
+	and.w	#$FF,d1
+	add.w	d1,d1
+	move.w	0(a2,d1.w),m_sy		; sin(ry)
+	move.w	0(a3,d1.w),m_cy		; cos(ry)
+
+	; --- 3. Roll angle rz (gentle +/-12 deg rock + reactive snake banking!) ---
+	move.w	d6,d0
+	add.w	d0,d0
+	add.w	#64,d0
+	and.w	#$FF,d0
+	add.w	d0,d0
+	move.w	0(a2,d0.w),d1		; -127..+127
+	muls	#9,d1
+	asr.l	#7,d1			; -9..+9 (~ +/-12.5 deg)
+	move.w	bank_x,d2
+	asr.w	#3,d2			; -6..+6 (~ +/-8 deg reactive bank)
+	add.w	d2,d1
+	muls	d7,d1
+	asr.l	#8,d1			; rz scaled by tilt/256
+	and.w	#$FF,d1
+	add.w	d1,d1
+	move.w	0(a2,d1.w),m_sz		; sin(rz)
+	move.w	0(a3,d1.w),m_cz		; cos(rz)
+
+	; --- 4. Compute rotated basis vectors R=(Rx,Ry,Rz) and D=(Dx,Dy,Dz) ---
+	; R = Rz * Ry * (127, 0, 0)
+	move.w	m_cy,d0
+	muls	m_cz,d0
+	asr.l	#7,d0
+	move.w	d0,m_rx
+
+	move.w	m_cy,d0
+	muls	m_sz,d0
+	asr.l	#7,d0
+	move.w	d0,m_ry
+
+	move.w	m_sy,d0
+	neg.w	d0
+	move.w	d0,m_rz
+
+	; D = Rz * Ry * Rx * (0, 127, 0)
+	; D1 = (0, cx, -sx); D2 = ((-sx*sy)>>7, cx, (-sx*cy)>>7)
+	move.w	m_sx,d4
+	neg.w	d4			; d4 = -sx
+	move.w	d4,d0
+	muls	m_sy,d0
+	asr.l	#7,d0			; d0 = D2x
+	move.w	m_cx,d1			; d1 = D2y
+	move.w	d4,d2
+	muls	m_cy,d2
+	asr.l	#7,d2
+	move.w	d2,m_dz			; Dz = D2z
+
+	; Dx = (D2x*cz - D2y*sz) >> 7
+	move.w	d0,d2
+	muls	m_cz,d2
+	move.w	d1,d3
+	muls	m_sz,d3
+	sub.l	d3,d2
+	asr.l	#7,d2
+	move.w	d2,m_dx
+
+	; Dy = (D2x*sz + D2y*cz) >> 7
+	move.w	d0,d2
+	muls	m_sz,d2
+	move.w	d1,d3
+	muls	m_cz,d3
+	add.l	d3,d2
+	asr.l	#7,d2
+	move.w	d2,m_dy
+
+	; --- 5. Camera distance Z_cam (254 flat -> 384 tilted, pulses on 909 kick!) ---
+	move.w	#130,d0
+	muls	d7,d0
+	asr.l	#8,d0
+	add.w	#254,d0
+	move.l	DSP_CMD+DCMD_BEAT_PULSE,d1
+	mulu	d7,d1
+	lsr.l	#8,d1
+	lsr.l	#4,d1			; 0..15 kick zoom pulse
+	sub.w	d1,d0
+	move.w	d0,m_zcam
+
+	; --- 6. Project 4 arena plane corners into GPU_3D ($0410A0) ---
+	lea	GPU_3D,a3
+	moveq	#0,d0
+	move.w	d7,d0
+	move.l	d0,G3D_TILT(a3)
+	move.l	star_z,G3D_STAR_Z(a3)
+
+	; V0: Top-Left (-160, -120) -> (u=1, v=1)
+	lea	G3D_V0(a3),a0
+	move.w	#-160,d0
+	move.w	#-120,d1
+	move.l	#((1<<16)|1),d2
+	bsr	ProjectCorner
+
+	; V1: Top-Right (+160, -120) -> (u=318, v=1)
+	lea	G3D_V1(a3),a0
+	move.w	#160,d0
+	move.w	#-120,d1
+	move.l	#((318<<16)|1),d2
+	bsr	ProjectCorner
+
+	; V2: Bottom-Right (+160, +120) -> (u=318, v=238)
+	lea	G3D_V2(a3),a0
+	move.w	#160,d0
+	move.w	#120,d1
+	move.l	#((318<<16)|238),d2
+	bsr	ProjectCorner
+
+	; V3: Bottom-Left (-160, +120) -> (u=1, v=238)
+	lea	G3D_V3(a3),a0
+	move.w	#-160,d0
+	move.w	#120,d1
+	move.l	#((1<<16)|238),d2
+	bsr	ProjectCorner
+
+	move.l	#1,G3D_ACTIVE(a3)
+	movem.l	(a7)+,d0-d7/a0-a3
+	rts
+
+; ProjectCorner: d0.w=lx, d1.w=ly, d2.l=(u<<16)|v, a0=dest vertex (4 longs)
+ProjectCorner:
+	; X = (lx*Rx + ly*Dx) >> 7
+	move.w	d0,d3
+	muls	m_rx,d3
+	move.w	d1,d4
+	muls	m_dx,d4
+	add.l	d4,d3
+	asr.l	#7,d3			; d3 = X
+
+	; Y = (lx*Ry + ly*Dy) >> 7
+	move.w	d0,d4
+	muls	m_ry,d4
+	move.w	d1,d5
+	muls	m_dy,d5
+	add.l	d5,d4
+	asr.l	#7,d4			; d4 = Y
+
+	; Z = ((lx*Rz + ly*Dz) >> 7) + Z_cam (clamped >= 128)
+	move.w	d0,d5
+	muls	m_rz,d5
+	move.w	d1,d6
+	muls	m_dz,d6
+	add.l	d6,d5
+	asr.l	#7,d5
+	add.w	m_zcam,d5
+	cmp.w	#132,d5
+	bge.s	.z_ok
+	move.w	#132,d5
+.z_ok:
+	; sx = 160 + (X << 8) / Z
+	asl.l	#8,d3
+	divs	d5,d3
+	ext.l	d3
+	add.l	#160,d3
+	move.l	d3,(a0)+
+
+	; sy = 120 + (Y << 8) / Z
+	asl.l	#8,d4
+	divs	d5,d4
+	ext.l	d4
+	add.l	#120,d4
+	move.l	d4,(a0)+
+
+	; w = $00400000 / Z (unsigned 16-bit result: 6,000..32,768)
+	move.l	#$00400000,d3
+	divu	d5,d3
+	and.l	#$0000FFFF,d3
+	move.l	d3,(a0)+
+
+	; uv = (u << 16) | v
+	move.l	d2,(a0)+
+	rts
+
+; =============================================================================
 ; BSS
 ; =============================================================================
 	.bss
@@ -1136,6 +1470,25 @@ ripple_max:		ds.w	1
 ripple_col:		ds.w	1
 quiet_timer:		ds.w	1
 prev_music_step:	ds.w	1
+preview_3d::		ds.w	1
+plane_tilt:		ds.w	1
+orbit_phase:		ds.w	1
+bank_x:			ds.w	1
+bank_y:			ds.w	1
+m_sx:			ds.w	1
+m_cx:			ds.w	1
+m_sy:			ds.w	1
+m_cy:			ds.w	1
+m_sz:			ds.w	1
+m_cz:			ds.w	1
+m_rx:			ds.w	1
+m_ry:			ds.w	1
+m_rz:			ds.w	1
+m_dx:			ds.w	1
+m_dy:			ds.w	1
+m_dz:			ds.w	1
+m_zcam:			ds.w	1
+star_z:			ds.l	1
 ripple_xy:		ds.l	1
 rng_seed:		ds.l	1
 occ_grid:		ds.b	GRID_W*GRID_H

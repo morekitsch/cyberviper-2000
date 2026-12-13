@@ -111,7 +111,7 @@ DSP_Entry::
 ; DSP_MainLoop — Runs Continuously at Exact 20,774 Hz
 ; =============================================================================
 DSP_MainLoop:
-	; --- 1. Poll 68000 Mailbox (DSP_CMD) every 64 samples (~325 Hz) ---
+	; --- 1. Poll 68000 Mailbox (DSP_CMD) every 128 samples (~162 Hz, low DRAM traffic) ---
 	load	(r14),r0
 	subq	#1,r0
 	store	r0,(r14)
@@ -120,7 +120,7 @@ DSP_MainLoop:
 	jump	ne,(r1)
 	nop
 
-	movei	#64,r0
+	movei	#128,r0
 	store	r0,(r14)
 
 	load	(r15+DCMD_PLAYING/4),r1

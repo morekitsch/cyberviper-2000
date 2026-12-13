@@ -15,6 +15,7 @@
 	.extern hi_score
 	.extern combo_mult
 	.extern fever_timer
+	.extern preview_3d
 
 	.text
 
@@ -197,9 +198,12 @@ DrawPlayingHUD:
 	move.w	#CRY_LIME,d2
 	bsr	DrawChar1x
 
-	; Zone / Overdrive badge
+	; Zone / Overdrive / 3D badge
 	tst.w	fever_timer
+	bne.s	.show_ov
+	tst.w	preview_3d
 	beq.s	.show_zone
+.show_ov:
 	lea	str_overdrive,a0
 	move.w	#208,d0
 	move.w	#8,d1
@@ -229,7 +233,7 @@ DrawPlayingHUD:
 	bsr	DrawStr1x
 
 	lea	str_mini_keys,a0
-	move.w	#80,d0
+	move.w	#72,d0
 	move.w	#20,d1
 	move.w	#CRY_SILVER,d2
 	bsr	DrawStr1x
@@ -489,10 +493,10 @@ str_hi_lbl:	dc.b	"HI-SCORE: ",0
 str_sc_lbl:	dc.b	"SC:",0
 str_hi_s:	dc.b	"HI:",0
 str_x:		dc.b	"X",0
-str_overdrive:	dc.b	"*OVERDRIVE*",0
+str_overdrive:	dc.b	"*3D DRIVE* ",0
 str_tag_wall:	dc.b	"[WALL]",0
 str_tag_wrap:	dc.b	"[WRAP]",0
-str_mini_keys:	dc.b	"2468:MOVE 5:PAUSE #:FX",0
+str_mini_keys:	dc.b	"2468:MV 5:P #:FX 9:3D",0
 str_muted:	dc.b	"MUTE",0
 
 str_z0:		dc.b	"NEON ECHO  ",0
