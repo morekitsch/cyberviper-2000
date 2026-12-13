@@ -1,5 +1,13 @@
 # CYBERVIPER 2000 — Atari Jaguar Psychedelic Keypad Snake
 
+<p align="center">
+  <img src="assets/media/cyberviper-2000-demo.gif" alt="CYBERVIPER 2000 Gameplay — Title, Molten Lava & AI Oracle, 3D Spacewarp" width="540" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/morekitsch/cyberviper-2000/releases/latest"><strong>Download Latest ROM (.cof)</strong></a> — runs on BigPEmu (Windows/Linux/macOS), RetroHQ Jaguar GameDrive, and Skunkboard
+</p>
+
 A bare-metal **Atari Jaguar** homebrew Snake game written in pure **Motorola 68000 + Tom GPU RISC + Jerry DSP RISC assembly** (`rmac`/`rln`), inspired by classic **Nokia phone keypad Snake**, early-1990s demoscene visuals, *Mondo 2000*, and Jeff Minter's *Tempest 2000*.
 
 ## Hardware Architecture
