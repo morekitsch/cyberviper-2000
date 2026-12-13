@@ -44,3 +44,8 @@ make run
 2. Go to **Input → Input Device 1 → Configure**.
 3. Bind **Pad 2 / 4 / 6 / 8** to your preferred Nokia-style keys (e.g., PC Numpad `8/4/6/2` or top-row `2/4/6/8`, plus **Pad 0**, **Pad 5**, **Pad \***, **Pad #**, **Pad 9**, and **Pad 1**), and optionally **D-Pad + A/B/C/Option/Pause** to Arrow keys / `Z`/`X`/`C`/`Tab`/`P`.
 4. Return to the game and press **`0`** (or **`A`**) to jack in!
+
+## Credits
+- **Design & Direction:** [morekitsch](https://github.com/morekitsch)
+- **Co-Author / Bare-Metal Assembly & Audio/FX Engineering:** Antigravity (Google DeepMind)
+
