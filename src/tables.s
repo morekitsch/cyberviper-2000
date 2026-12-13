@@ -4,4 +4,5 @@
 	.data
 	.include "gen_tables.inc"
 	.include "gen_voices.inc"
+	.include "gen_face.inc"
 	.end

@@ -1,6 +1,7 @@
 # Build artifacts (regenerated via `make`)
 build/
 src/gen_tables.inc
+src/gen_face.inc
 *.o
 *.cof
 *.lst

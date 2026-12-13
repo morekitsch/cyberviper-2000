@@ -29,10 +29,13 @@ tools:
 emu:
 	./scripts/setup_bigpemu.sh
 
-assets: src/gen_tables.inc src/gen_voices.inc
+assets: src/gen_tables.inc src/gen_voices.inc src/gen_face.inc
 
 src/gen_tables.inc: scripts/gen_assets.py
 	$(PYTHON) scripts/gen_assets.py $@
+
+src/gen_face.inc: scripts/gen_face.py
+	$(PYTHON) scripts/gen_face.py $@
 
 src/gen_voices.inc: scripts/gen_voices.py
 	$(PYTHON) scripts/gen_voices.py process
@@ -40,7 +43,7 @@ src/gen_voices.inc: scripts/gen_voices.py
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/%.o: src/%.s include/jaguar.inc include/shared.inc src/gen_tables.inc src/gen_voices.inc | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: src/%.s include/jaguar.inc include/shared.inc src/gen_tables.inc src/gen_voices.inc src/gen_face.inc | $(BUILD_DIR)
 	$(RMAC) $(RMACFLAGS) -o $@ $<
 
 $(TARGET): $(OBJS)
@@ -52,4 +55,4 @@ run: all
 	./scripts/run_emu.sh $(TARGET)
 
 clean:
-	rm -rf $(BUILD_DIR) src/gen_tables.inc
+	rm -rf $(BUILD_DIR) src/gen_tables.inc src/gen_face.inc

@@ -16,7 +16,7 @@
 	.extern combo_mult
 	.extern fever_timer
 	.extern spacewarp_timer
-	.extern preview_3d
+	.extern spacewarp_en
 
 	.text
 
@@ -138,7 +138,7 @@ DrawTitleHUD:
 	move.w	#CRY_CYAN,d2
 	bsr	DrawStr1x
 
-	tst.w	preview_3d
+	tst.w	spacewarp_en
 	beq.s	.sw_off
 	lea	str_on,a0
 	move.w	#CRY_YELLOW,d2
@@ -230,8 +230,6 @@ DrawPlayingHUD:
 	bra.s	.row2
 .chk_sw_hud:
 	tst.w	spacewarp_timer
-	bne.s	.show_sw
-	tst.w	preview_3d
 	beq.s	.show_zone
 .show_sw:
 	lea	str_spacewarp,a0

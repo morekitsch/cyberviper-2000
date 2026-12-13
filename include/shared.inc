@@ -112,6 +112,8 @@ GEXT_RIPPLE_XY  EQU     4               ; .l (cx << 16) | cy center of shockwave
 GEXT_RIPPLE_W   EQU     8               ; .l Ring thickness (14..32 based on combo/overdrive)
 GEXT_RIPPLE_COL EQU     12              ; .l Hue twist offset for shockwave ripple
 GEXT_COMBO      EQU     16              ; .l Current combo multiplier (1..8, drives chaos!)
+GEXT_FACE_PTR   EQU     20              ; .l Pointer to active 40x60 AI face lip-sync frame
+GEXT_FACE_AMT   EQU     24              ; .l Smooth lava-to-face morph weight (0..255)
 
 ; --- GPU_3D Block Offsets ($0410A0, all 32-bit aligned for RISC) ---
 G3D_ACTIVE      EQU     0               ; .l 0 = flat 2D, 1 = render 3D tilted plane
@@ -138,6 +140,7 @@ DCMD_VOX_PTR    EQU     32              ; .l PCM sample start address in DRAM
 DCMD_VOX_LEN    EQU     36              ; .l PCM sample byte length (nonzero triggers playback)
 DCMD_PACE       EQU     40              ; .l Auto-calibrated DSP wait count (VBL servo -> 20,774 Hz)
 DCMD_VOL        EQU     44              ; .l Master volume fade-in (0..256, 256=100%)
+DCMD_VOX_ENV    EQU     48              ; .l Written by DSP: 0=silent, $100|amp(0..127)=speaking!
 
 ; --- Semi-Robotic Female Voice Sample IDs (VoiceTable indices) ---
 VOX_NONE        EQU     0

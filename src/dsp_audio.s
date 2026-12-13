@@ -43,6 +43,7 @@ DS_SFX_ENV      EQU     21              ; +84: SFX amplitude envelope
 DS_SFX_DEC      EQU     22              ; +88: SFX decay shift
 DS_SFX_PRIO     EQU     23              ; +92: >0 while game SFX active
 DS_VOL          EQU     24              ; +96: Master volume fade-in (0..256)
+DS_VOX_PEAK     EQU     25              ; +100: Peak vocal amplitude (0..127) over 128 samples
 
 	.data
 	.phrase
@@ -63,9 +64,9 @@ DSP_Entry::
 	movei	#DSP_STATE,r14
 	movei	#DSP_CMD,r15
 
-	; Zero DSP state block (25 longs at $F1BC00)
+	; Zero DSP state block (26 longs at $F1BC00)
 	move	r14,r0
-	moveq	#25,r1
+	moveq	#26,r1
 	moveq	#0,r2
 .clr_st:
 	store	r2,(r0)
@@ -137,6 +138,19 @@ DSP_MainLoop:
 	load	(r15+DCMD_ALIVE/4),r1
 	addq	#1,r1
 	store	r1,(r15+DCMD_ALIVE/4)
+
+	; Publish real-time vocal envelope (0=silent, $100|peak_amp=speaking) for AI face lip-sync!
+	moveq	#0,r0
+	cmpq	#0,r26
+	jr	eq,.pub_env
+	nop
+	load	(r14+DS_VOX_PEAK),r0
+	movei	#$100,r1
+	or	r1,r0
+.pub_env:
+	store	r0,(r15+DCMD_VOX_ENV/4)
+	moveq	#0,r0
+	store	r0,(r14+DS_VOX_PEAK)
 
 	; Check Semi-Robotic Female Voice PCM trigger from 68000 (DCMD_VOX_LEN > 0)
 	load	(r15+DCMD_VOX_LEN/4),r1
@@ -646,6 +660,16 @@ DSP_MainLoop:
 	moveq	#0,r26
 
 .vx_duck:
+	; Track peak vocal amplitude (0..127) for real syllabic AI lip-sync!
+	move	r17,r0
+	abs	r0
+	shrq	#7,r0
+	load	(r14+DS_VOX_PEAK),r1
+	cmp	r1,r0
+	jr	mi,.vx_pk_ok
+	nop
+	store	r0,(r14+DS_VOX_PEAK)
+.vx_pk_ok:
 	; Gently duck 303 bass (~12%) while female vocal speaks so every phrase cuts cleanly!
 	move	r11,r0
 	sharq	#3,r0
